@@ -1,5 +1,3 @@
-#!/usr/bin/env bun
-
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
@@ -119,7 +117,7 @@ Usage:
 Safety:
   submit never prompts and always requires --yes. It changes your remote
   LeetCode submission history. Credentials can come from read-only environment
-  variables or the system credential store populated by 'lc auth login'.
+  variables or the user config file populated by 'lc auth login'.
 
 Machine use:
   --format json writes exactly one lc-cli.response/v1 envelope to stdout.
@@ -145,7 +143,7 @@ function runtimeDependencies(overrides: CliDependencies): RuntimeDependencies {
     overrides.credentialStore ??
     (overrides.env === undefined
       ? new LeetCodeCredentialStore({ env })
-      : new LeetCodeCredentialStore({ env, secrets: null }));
+      : new LeetCodeCredentialStore({ env, configFile: null }));
   return {
     env,
     writeStdout:
@@ -606,7 +604,7 @@ async function executeAuthLogin(
 
   const status: AuthStatus & { changed: true } = {
     state: "authenticated",
-    source: "keychain",
+    source: "config",
     writable: true,
     username: result.viewer.username,
     changed: true,
@@ -616,7 +614,7 @@ async function executeAuthLogin(
     status,
     format,
     dependencies,
-    (value) => `${renderAuthStatus(value)}Credentials saved to the system credential store.\n`,
+    (value) => `${renderAuthStatus(value)}Credentials saved to the user config file.\n`,
   );
   return 0;
 }
@@ -647,13 +645,13 @@ async function executeAuthLogout(
   const cleared = await dependencies.credentialStore.clear();
   const data = {
     cleared,
-    source: "keychain" as const,
+    source: "config" as const,
     serverSessionRevoked: false,
   };
   writeSuccess("auth.logout", data, format, dependencies, (value) =>
     value.cleared
-      ? "Local Keychain credentials cleared. The browser and server sessions were not changed.\n"
-      : "No local Keychain credentials were stored.\n",
+      ? "Credentials removed from the user config file. The browser and server sessions were not changed.\n"
+      : "No credentials were stored in the user config file.\n",
   );
   return 0;
 }
@@ -722,7 +720,7 @@ async function executeCapabilities(
     safety: {
       submitRequiresYes: true,
       credentialsFromEnvironmentOnly: false,
-      credentialSources: ["environment", "keychain"],
+      credentialSources: ["environment", "config"],
       browserLoginIsExplicit: true,
     },
   };
@@ -1178,8 +1176,4 @@ export async function runCli(
     writeError(command, appError, format, dependencies);
     return appError.exitCode;
   }
-}
-
-if (import.meta.main) {
-  process.exitCode = await runCli(process.argv.slice(2));
 }

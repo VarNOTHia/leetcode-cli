@@ -5,7 +5,7 @@ export interface LeetCodeCredentials {
   csrfToken: string;
 }
 
-export type CredentialSource = "environment" | "keychain";
+export type CredentialSource = "environment" | "config";
 
 export interface ResolvedCredentials {
   credentials: LeetCodeCredentials;

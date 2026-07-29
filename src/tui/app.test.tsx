@@ -1,5 +1,6 @@
 import React from "react";
-import { afterEach, describe, expect, test } from "bun:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { afterEach, describe, expect, test } from "vitest";
 import { cleanup, render } from "ink-testing-library";
 import type {
   AuthStatus,
@@ -122,7 +123,7 @@ function services(): {
           calls += 1;
           authStatus = {
             state: "authenticated",
-            source: "keychain",
+            source: "config",
             writable: true,
             username: "local-user",
           };
@@ -142,7 +143,7 @@ function services(): {
 }
 
 async function settle(): Promise<void> {
-  await Bun.sleep(40);
+  await sleep(40);
 }
 
 describe("TuiApp", () => {
@@ -259,7 +260,7 @@ describe("TuiApp", () => {
     };
     const authenticated: AuthStatus = {
       state: "authenticated",
-      source: "keychain",
+      source: "config",
       writable: true,
       username: "local-user",
     };
@@ -277,7 +278,7 @@ describe("TuiApp", () => {
         authenticated: async () => ({
           resolved: {
             credentials: { session: "test-session", csrfToken: "test-csrf" },
-            source: "keychain",
+            source: "config",
             writable: true,
           },
           viewer: { username: "local-user" },

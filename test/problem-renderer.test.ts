@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import type { JudgeResult, Problem } from "../src/contracts.ts";
 import {
   htmlToTerminalText,

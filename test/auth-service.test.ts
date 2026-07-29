@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { AuthService } from "../src/auth-service.ts";
 import type {
   BrowserAuthAcquireOptions,
@@ -33,7 +33,7 @@ class MemoryCredentialStore implements CredentialStore {
     this.saved.push({ credentials, username });
     this.resolved = {
       credentials,
-      source: "keychain",
+      source: "config",
       writable: true,
     };
   }
@@ -102,7 +102,7 @@ describe("AuthService", () => {
     const credentials = { session: "stored-session", csrfToken: "stored-csrf" };
     store.resolved = {
       credentials,
-      source: "keychain",
+      source: "config",
       writable: true,
     };
     const validated: LeetCodeCredentials[] = [];
@@ -116,7 +116,7 @@ describe("AuthService", () => {
 
     await expect(service.status()).resolves.toEqual({
       state: "authenticated",
-      source: "keychain",
+      source: "config",
       writable: true,
       username: "coder",
     });
@@ -131,7 +131,7 @@ describe("AuthService", () => {
     const store = new MemoryCredentialStore();
     store.resolved = {
       credentials: { session: "expired-session", csrfToken: "expired-csrf" },
-      source: "keychain",
+      source: "config",
       writable: true,
     };
     const { service } = serviceFixture({
@@ -143,7 +143,7 @@ describe("AuthService", () => {
 
     await expect(service.status()).resolves.toEqual({
       state: "expired",
-      source: "keychain",
+      source: "config",
       writable: true,
       username: null,
     });
@@ -153,7 +153,7 @@ describe("AuthService", () => {
     const store = new MemoryCredentialStore();
     store.resolved = {
       credentials: { session: "stored-session", csrfToken: "stored-csrf" },
-      source: "keychain",
+      source: "config",
       writable: true,
     };
     const networkError = new AppError("REMOTE_NETWORK_ERROR", "offline");
@@ -200,7 +200,7 @@ describe("AuthService", () => {
 
     await expect(service.login()).resolves.toEqual({
       state: "authenticated",
-      source: "keychain",
+      source: "config",
       writable: true,
       username: "new-user",
       changed: true,
@@ -215,7 +215,7 @@ describe("AuthService", () => {
     const store = new MemoryCredentialStore();
     store.resolved = {
       credentials: { session: "stored-session", csrfToken: "stored-csrf" },
-      source: "keychain",
+      source: "config",
       writable: true,
     };
     let browserCreated = false;

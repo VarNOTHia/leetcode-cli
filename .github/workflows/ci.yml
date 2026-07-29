@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Node 24 / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.1
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies from lockfile
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck, test, and build
+        run: pnpm check
+
+      - name: Smoke test Windows build and SQLite native binding
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $capabilities = node ./dist/bin.js capabilities --format json
+          if ($LASTEXITCODE -ne 0) {
+            throw "Built CLI exited with code $LASTEXITCODE"
+          }
+
+          $payload = $capabilities | ConvertFrom-Json
+          if (
+            $payload.schema -ne "lc-cli.response/v1" -or
+            $payload.ok -ne $true -or
+            $payload.command -ne "capabilities" -or
+            $payload.data.provider.id -ne "leetcode"
+          ) {
+            throw "Built CLI returned an unexpected capabilities response"
+          }
+
+          @'
+          import assert from "node:assert/strict";
+          import { mkdtempSync, rmSync } from "node:fs";
+          import { tmpdir } from "node:os";
+          import { join } from "node:path";
+          import Database from "better-sqlite3";
+
+          const directory = mkdtempSync(join(tmpdir(), "leetcode-cli-ci-"));
+          const databasePath = join(directory, "smoke.sqlite3");
+
+          try {
+            let database = new Database(databasePath);
+            database.exec("CREATE TABLE smoke (value TEXT NOT NULL)");
+            database.prepare("INSERT INTO smoke (value) VALUES (?)").run("reopened");
+            database.close();
+
+            database = new Database(databasePath, { readonly: true });
+            const row = database.prepare("SELECT value FROM smoke").get();
+            assert.deepEqual(row, { value: "reopened" });
+            database.close();
+          } finally {
+            rmSync(directory, { recursive: true, force: true });
+          }
+          '@ | node --input-type=module -
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "better-sqlite3 create/reopen smoke test failed with code $LASTEXITCODE"
+          }

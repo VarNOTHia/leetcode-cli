@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
+import { readFile } from "node:fs/promises";
+import { afterEach, describe, expect, test } from "vitest";
+import Database from "better-sqlite3";
 import { runCli } from "../src/cli.ts";
 import type {
   JudgeResult,
@@ -13,8 +14,13 @@ import type { CredentialStore } from "../src/credential-store.ts";
 import { AppError } from "../src/errors.ts";
 import { LeetCodeProvider } from "../src/leetcode-provider.ts";
 import { SqliteAttemptStore } from "../src/attempt-store.ts";
+import {
+  closeTestHttpServers,
+  startTestHttpServer,
+  type TestHttpServer,
+} from "./http-test-server.ts";
 
-const servers: ReturnType<typeof Bun.serve>[] = [];
+const servers: TestHttpServer[] = [];
 
 const studyPlanSummaries: StudyPlanSummary[] = [
   { provider: "leetcode", slug: "leetcode-75", name: "LeetCode 75" },
@@ -114,7 +120,7 @@ class MemoryCredentialStore implements CredentialStore {
     this.saved.push({ credentials, username });
     this.resolved = {
       credentials,
-      source: "keychain",
+      source: "config",
       writable: true,
     };
   }
@@ -146,21 +152,21 @@ function authOnlyProvider(
 }
 
 async function fixture(name: string): Promise<unknown> {
-  return Bun.file(new URL(`./fixtures/${name}`, import.meta.url)).json();
+  return JSON.parse(
+    await readFile(new URL(`./fixtures/${name}`, import.meta.url), "utf8"),
+  ) as unknown;
 }
 
-function startServer(
+async function startServer(
   handler: (request: Request) => Response | Promise<Response>,
-): string {
-  const server = Bun.serve({ port: 0, fetch: handler });
+): Promise<string> {
+  const server = await startTestHttpServer(handler);
   servers.push(server);
-  return `http://127.0.0.1:${server.port}`;
+  return server.origin;
 }
 
-afterEach(() => {
-  for (const server of servers.splice(0)) {
-    server.stop(true);
-  }
+afterEach(async () => {
+  await closeTestHttpServers(servers);
 });
 
 describe("headless CLI", () => {
@@ -313,7 +319,7 @@ describe("headless CLI", () => {
 
   test("returns complete normalized problem data as one JSON envelope", async () => {
     const problem = await fixture("problem-two-sum.json");
-    const origin = startServer(() => Response.json(problem));
+    const origin = await startServer(() => Response.json(problem));
     let stdout = "";
     const exitCode = await runCli(["problem", "two-sum", "--format=json"], {
       env: {},
@@ -381,12 +387,12 @@ describe("headless CLI", () => {
     });
   });
 
-  test("uses Keychain credentials when running through the real provider boundary", async () => {
+  test("uses config credentials when running through the real provider boundary", async () => {
     const problem = await fixture("problem-two-sum.json");
     const accepted = await fixture("judge-accepted.json");
     let runBody: Record<string, unknown> | undefined;
     let runCookie = "";
-    const origin = startServer(async (request) => {
+    const origin = await startServer(async (request) => {
       const path = new URL(request.url).pathname;
       if (path === "/graphql") {
         return Response.json(problem);
@@ -400,8 +406,8 @@ describe("headless CLI", () => {
     });
     const credentialStore = new MemoryCredentialStore();
     credentialStore.resolved = {
-      credentials: { session: "keychain-session", csrfToken: "keychain-csrf" },
-      source: "keychain",
+      credentials: { session: "config-session", csrfToken: "config-csrf" },
+      source: "config",
       writable: true,
     };
     let stdout = "";
@@ -431,7 +437,7 @@ describe("headless CLI", () => {
       question_id: "1",
     });
     expect(runCookie).toBe(
-      "LEETCODE_SESSION=keychain-session; csrftoken=keychain-csrf",
+      "LEETCODE_SESSION=config-session; csrftoken=config-csrf",
     );
     expect(JSON.parse(stdout)).toMatchObject({
       ok: true,
@@ -442,7 +448,7 @@ describe("headless CLI", () => {
 
   test("keeps a valid non-accepted verdict in data and exits 10", async () => {
     const problem = await fixture("problem-two-sum.json");
-    const origin = startServer((request) => {
+    const origin = await startServer((request) => {
       const path = new URL(request.url).pathname;
       if (path === "/graphql") {
         return Response.json(problem);
@@ -497,7 +503,7 @@ describe("headless CLI", () => {
   });
 
   test("records the exact source and account around the remote submission lifecycle", async () => {
-    const database = new Database(":memory:", { strict: true });
+    const database = new Database(":memory:");
     const attemptStore = new SqliteAttemptStore({ database });
     const sourceCode = "export function twoSum() { return [0, 1]; }\n";
     const lifecycle: string[] = [];
@@ -566,11 +572,11 @@ describe("headless CLI", () => {
       sourceSnapshot: sourceCode,
       result: { id: "tracked-submit", accepted: true },
     });
-    database.close(false);
+    database.close();
   });
 
   test("keeps a durable unknown record when polling fails after remote creation", async () => {
-    const database = new Database(":memory:", { strict: true });
+    const database = new Database(":memory:");
     const attemptStore = new SqliteAttemptStore({ database });
     let stdout = "";
     const exitCode = await runCli(
@@ -624,11 +630,11 @@ describe("headless CLI", () => {
       accepted: null,
       errorCode: "REMOTE_NETWORK_ERROR",
     });
-    database.close(false);
+    database.close();
   });
 
   test("retains a prepared source without retrying an ambiguous Submit start", async () => {
-    const database = new Database(":memory:", { strict: true });
+    const database = new Database(":memory:");
     const attemptStore = new SqliteAttemptStore({ database });
     const sourceCode = "function twoSum() { return []; }\n";
     let starts = 0;
@@ -698,7 +704,7 @@ describe("headless CLI", () => {
       sourceSnapshot: sourceCode,
       errorCode: "SUBMISSION_START_UNKNOWN",
     });
-    database.close(false);
+    database.close();
   });
 
   test("writes structured usage errors only to stdout in JSON mode", async () => {
@@ -780,7 +786,7 @@ describe("headless CLI", () => {
     const credentialStore = new MemoryCredentialStore();
     credentialStore.resolved = {
       credentials: { session: "session", csrfToken: "csrf" },
-      source: "keychain",
+      source: "config",
       writable: true,
     };
     let stdout = "";
@@ -806,7 +812,7 @@ describe("headless CLI", () => {
       command: "auth.status",
       data: {
         state: "authenticated",
-        source: "keychain",
+        source: "config",
         username: "coder",
       },
     });
@@ -816,7 +822,7 @@ describe("headless CLI", () => {
     const credentialStore = new MemoryCredentialStore();
     credentialStore.resolved = {
       credentials: { session: "session", csrfToken: "csrf" },
-      source: "keychain",
+      source: "config",
       writable: true,
     };
     let stdout = "";
@@ -845,7 +851,7 @@ describe("headless CLI", () => {
     const credentialStore = new MemoryCredentialStore();
     credentialStore.resolved = {
       credentials: { session: "expired-session", csrfToken: "expired-csrf" },
-      source: "keychain",
+      source: "config",
       writable: true,
     };
     let stdout = "";
@@ -868,7 +874,7 @@ describe("headless CLI", () => {
       command: "auth.status",
       data: {
         state: "expired",
-        source: "keychain",
+        source: "config",
         writable: true,
         username: null,
       },
@@ -937,7 +943,7 @@ describe("headless CLI", () => {
     const credentialStore = new MemoryCredentialStore();
     credentialStore.resolved = {
       credentials: { session: "session", csrfToken: "csrf" },
-      source: "keychain",
+      source: "config",
       writable: true,
     };
     let browserCreated = false;
@@ -1039,11 +1045,11 @@ describe("headless CLI", () => {
     expect(saved).toEqual([{ credentials, username: "coder" }]);
   });
 
-  test("logout only clears local Keychain state", async () => {
+  test("logout only clears local config state", async () => {
     const credentialStore = new MemoryCredentialStore();
     credentialStore.resolved = {
       credentials: { session: "session", csrfToken: "csrf" },
-      source: "keychain",
+      source: "config",
       writable: true,
     };
     let stdout = "";
@@ -1063,7 +1069,7 @@ describe("headless CLI", () => {
       command: "auth.logout",
       data: {
         cleared: true,
-        source: "keychain",
+        source: "config",
         serverSessionRevoked: false,
       },
     });
@@ -1076,7 +1082,7 @@ describe("headless CLI", () => {
     problem.data.question.codeSnippets = [
       { lang: "Python3", langSlug: "python3", code: "class Solution: pass" },
     ];
-    const origin = startServer(() => Response.json(problem));
+    const origin = await startServer(() => Response.json(problem));
     let judgeCalled = false;
     let stdout = "";
     const exitCode = await runCli(

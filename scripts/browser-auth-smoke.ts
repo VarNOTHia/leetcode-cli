@@ -1,47 +1,58 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserContext } from "playwright-core";
 import { chromium } from "playwright-core";
-import { browserExecutableCandidates } from "../src/browser-auth.ts";
-
-const executablePath = browserExecutableCandidates()[0];
-if (executablePath === undefined) {
-  throw new Error(
-    "No supported Chrome/Edge executable was found. Set LEETCODE_CLI_BROWSER_PATH.",
-  );
-}
+import {
+  browserLaunchCandidates,
+  launchBrowserWithCandidates,
+} from "../src/browser-auth.ts";
 
 const headed = process.argv.includes("--headed");
 const profileDirectory = await mkdtemp(
   join(tmpdir(), "leetcode-cli-browser-smoke-"),
 );
-const server = Bun.serve({
-  port: 0,
-  fetch: () => {
-    const headers = new Headers({ "content-type": "text/html; charset=utf-8" });
-    headers.append(
-      "set-cookie",
+const server = createServer((_request, response) => {
+  response.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "set-cookie": [
       "LEETCODE_SESSION_TEST=opaque-session; HttpOnly; Path=/; SameSite=Lax",
-    );
-    headers.append(
-      "set-cookie",
       "csrftoken_test=opaque-csrf; Path=/; SameSite=Lax",
-    );
-    return new Response("<!doctype html><title>browser auth smoke</title>", {
-      headers,
-    });
-  },
+    ],
+  });
+  response.end("<!doctype html><title>browser auth smoke</title>");
 });
+await new Promise<void>((resolve, reject) => {
+  const onError = (error: Error): void => {
+    reject(error);
+  };
+  server.once("error", onError);
+  server.listen(0, "127.0.0.1", () => {
+    server.off("error", onError);
+    resolve();
+  });
+});
+const address = server.address();
+if (address === null || typeof address === "string") {
+  server.close();
+  throw new Error("Browser auth smoke server did not bind to a TCP port.");
+}
 let context: BrowserContext | null = null;
 
 try {
-  context = await chromium.launchPersistentContext(profileDirectory, {
-    executablePath,
+  const candidates = browserLaunchCandidates().map((candidate) => ({
+    ...candidate,
     headless: !headed,
-  });
-  const page = await context.newPage();
-  const url = `http://127.0.0.1:${server.port}/`;
+  }));
+  context = (await launchBrowserWithCandidates(
+    profileDirectory,
+    candidates,
+    (directory, options) =>
+      chromium.launchPersistentContext(directory, options),
+  )) as BrowserContext;
+  const page = context.pages()[0] ?? (await context.newPage());
+  const url = `http://127.0.0.1:${address.port}/`;
   await page.goto(url, { waitUntil: "domcontentloaded" });
   const cookies = await context.cookies(url);
   const pageCookies = await page.evaluate(() => document.cookie);
@@ -59,7 +70,7 @@ try {
 
   process.stdout.write(
     `${JSON.stringify({
-      runtime: `bun ${Bun.version}`,
+      runtime: `node ${process.version}`,
       browserVersion: context.browser()?.version() ?? null,
       mode: headed ? "headed" : "headless",
       cookieNames: [
@@ -73,6 +84,15 @@ try {
   if (context !== null) {
     await context.close().catch(() => undefined);
   }
-  server.stop(true);
+  server.closeAllConnections();
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => {
+      if (error === undefined) {
+        resolve();
+      } else {
+        reject(error);
+      }
+    });
+  });
   await rm(profileDirectory, { recursive: true, force: true });
 }

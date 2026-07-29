@@ -1,5 +1,3 @@
-#!/usr/bin/env bun
-
 import { runCli } from "./cli.ts";
 import { AppError, asAppError } from "./errors.ts";
 import { RESPONSE_SCHEMA, type ErrorEnvelope } from "./contracts.ts";
@@ -123,8 +121,4 @@ export async function runMain(
   }
 
   return runHeadless(argv);
-}
-
-if (import.meta.main) {
-  process.exitCode = await runMain(process.argv.slice(2));
 }

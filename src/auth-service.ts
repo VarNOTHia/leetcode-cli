@@ -154,7 +154,7 @@ export class AuthService {
     );
     return {
       state: "authenticated",
-      source: "keychain",
+      source: "config",
       writable: true,
       username: result.viewer.username,
       changed: true,

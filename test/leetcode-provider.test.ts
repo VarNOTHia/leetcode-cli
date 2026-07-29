@@ -1,38 +1,42 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { afterEach, describe, expect, test } from "vitest";
 import { AppError } from "../src/errors.ts";
 import { LeetCodeProvider } from "../src/leetcode-provider.ts";
+import {
+  closeTestHttpServers,
+  startTestHttpServer,
+  type TestHttpServer,
+  type TestRequestHandler,
+} from "./http-test-server.ts";
 
-type Handler = (request: Request) => Response | Promise<Response>;
-
-const servers: ReturnType<typeof Bun.serve>[] = [];
+const servers: TestHttpServer[] = [];
 
 function json(value: unknown, status = 200): Response {
   return Response.json(value, { status });
 }
 
-function startServer(handler: Handler): { origin: string } {
-  const server = Bun.serve({
-    port: 0,
-    fetch: handler,
-  });
+async function startServer(
+  handler: TestRequestHandler,
+): Promise<{ origin: string }> {
+  const server = await startTestHttpServer(handler);
   servers.push(server);
-  return { origin: `http://127.0.0.1:${server.port}` };
+  return { origin: server.origin };
 }
 
 async function fixture(name: string): Promise<unknown> {
-  return Bun.file(new URL(`./fixtures/${name}`, import.meta.url)).json();
+  return JSON.parse(
+    await readFile(new URL(`./fixtures/${name}`, import.meta.url), "utf8"),
+  ) as unknown;
 }
 
-afterEach(() => {
-  for (const server of servers.splice(0)) {
-    server.stop(true);
-  }
+afterEach(async () => {
+  await closeTestHttpServers(servers);
 });
 
 describe("LeetCodeProvider", () => {
   test("loads and normalizes a public problem through GraphQL", async () => {
     const problemResponse = await fixture("problem-two-sum.json");
-    const { origin } = startServer(async (request) => {
+    const { origin } = await startServer(async (request) => {
       expect(new URL(request.url).pathname).toBe("/graphql");
       expect(request.method).toBe("POST");
       const body = (await request.json()) as {
@@ -63,7 +67,7 @@ describe("LeetCodeProvider", () => {
 
   test("uses configured authentication when loading an account-visible problem", async () => {
     const problemResponse = await fixture("problem-two-sum.json");
-    const { origin } = startServer((request) => {
+    const { origin } = await startServer((request) => {
       expect(request.headers.get("cookie")).toBe(
         "LEETCODE_SESSION=session; csrftoken=csrf",
       );
@@ -82,7 +86,7 @@ describe("LeetCodeProvider", () => {
   });
 
   test("validates the session with userStatus instead of an anonymous resource", async () => {
-    const { origin } = startServer(async (request) => {
+    const { origin } = await startServer(async (request) => {
       expect(new URL(request.url).pathname).toBe("/graphql");
       expect(request.headers.get("cookie")).toBe(
         "LEETCODE_SESSION=session; csrftoken=csrf",
@@ -110,7 +114,7 @@ describe("LeetCodeProvider", () => {
   });
 
   test("maps an anonymous userStatus result to an expired session", async () => {
-    const { origin } = startServer(() =>
+    const { origin } = await startServer(() =>
       json({
         data: { userStatus: { isSignedIn: false, username: null } },
       }),
@@ -147,7 +151,7 @@ describe("LeetCodeProvider", () => {
     let starts = 0;
     let polls = 0;
     const sleeps: number[] = [];
-    const { origin } = startServer(async (request) => {
+    const { origin } = await startServer(async (request) => {
       const url = new URL(request.url);
       expect(request.headers.get("cookie")).toBe(
         "LEETCODE_SESSION=session-redacted; csrftoken=csrf-redacted",
@@ -212,7 +216,7 @@ describe("LeetCodeProvider", () => {
 
   test("starts a submission and returns a normalized verdict", async () => {
     const accepted = await fixture("judge-accepted.json");
-    const { origin } = startServer(async (request) => {
+    const { origin } = await startServer(async (request) => {
       const url = new URL(request.url);
       if (url.pathname === "/problems/two-sum/submit/") {
         const body = (await request.json()) as Record<string, unknown>;
@@ -251,7 +255,7 @@ describe("LeetCodeProvider", () => {
   test("exposes the remote submission id before polling begins", async () => {
     const accepted = await fixture("judge-accepted.json");
     let polls = 0;
-    const { origin } = startServer((request) => {
+    const { origin } = await startServer((request) => {
       const path = new URL(request.url).pathname;
       if (path === "/problems/two-sum/submit/") {
         return json({ submission_id: "persist-first" });
@@ -289,7 +293,7 @@ describe("LeetCodeProvider", () => {
 
   test("rejects remote judge calls before the network when credentials are absent", async () => {
     let called = false;
-    const { origin } = startServer(() => {
+    const { origin } = await startServer(() => {
       called = true;
       return json({});
     });
@@ -309,7 +313,7 @@ describe("LeetCodeProvider", () => {
   test("maps an expired session without leaking credentials", async () => {
     const secretSession = "do-not-leak-session";
     const secretCsrf = "do-not-leak-csrf";
-    const { origin } = startServer(() =>
+    const { origin } = await startServer(() =>
       new Response("<html>login</html>", {
         status: 403,
         headers: { "content-type": "text/html" },
@@ -341,7 +345,9 @@ describe("LeetCodeProvider", () => {
   });
 
   test("fails closed on malformed GraphQL responses", async () => {
-    const { origin } = startServer(() => json({ data: { question: 123 } }));
+    const { origin } = await startServer(() =>
+      json({ data: { question: 123 } }),
+    );
     const provider = new LeetCodeProvider({ origin });
 
     await expect(provider.getProblem("two-sum")).rejects.toMatchObject({
@@ -353,7 +359,7 @@ describe("LeetCodeProvider", () => {
   test("stops polling after the configured bound", async () => {
     const pending = await fixture("judge-pending.json");
     let polls = 0;
-    const { origin } = startServer((request) => {
+    const { origin } = await startServer((request) => {
       const path = new URL(request.url).pathname;
       if (path.endsWith("/interpret_solution/")) {
         return json({ interpret_id: "never-finishes" });
@@ -388,7 +394,7 @@ describe("LeetCodeProvider", () => {
 
   test("reports persistent start throttling as rate limiting", async () => {
     let starts = 0;
-    const { origin } = startServer(() => {
+    const { origin } = await startServer(() => {
       starts += 1;
       return json({ error: "Please wait before submitting again." });
     });
@@ -418,7 +424,7 @@ describe("LeetCodeProvider", () => {
 
   test("never retries an ambiguous Submit transport failure", async () => {
     let starts = 0;
-    const { origin } = startServer(() => {
+    const { origin } = await startServer(() => {
       starts += 1;
       return starts === 1
         ? new Response("upstream failed", { status: 500 })
@@ -454,7 +460,7 @@ describe("LeetCodeProvider", () => {
 
   test("treats a successful Submit response without an id as ambiguous", async () => {
     let starts = 0;
-    const { origin } = startServer(() => {
+    const { origin } = await startServer(() => {
       starts += 1;
       return json({ state: "queued" });
     });
@@ -496,7 +502,7 @@ describe("LeetCodeProvider", () => {
     const accepted = await fixture("judge-accepted.json");
     let polls = 0;
     const sleeps: number[] = [];
-    const { origin } = startServer((request) => {
+    const { origin } = await startServer((request) => {
       const path = new URL(request.url).pathname;
       if (path.endsWith("/interpret_solution/")) {
         return json({ interpret_id: "retry-poll" });
@@ -539,7 +545,7 @@ describe("LeetCodeProvider", () => {
   });
 
   test("rejects a terminal state that has no verdict fields", async () => {
-    const { origin } = startServer((request) => {
+    const { origin } = await startServer((request) => {
       const path = new URL(request.url).pathname;
       if (path.endsWith("/submit/")) {
         return json({ submission_id: "empty-terminal" });

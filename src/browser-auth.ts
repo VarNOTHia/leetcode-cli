@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import type {
   LeetCodeCredentials,
   LeetCodeViewer,
@@ -26,14 +26,15 @@ export interface BrowserCookie {
   httpOnly: boolean;
 }
 
-interface BrowserPagePort {
+export interface BrowserPagePort {
   goto(
     url: string,
     options?: { waitUntil?: "domcontentloaded"; timeout?: number },
   ): Promise<unknown>;
 }
 
-interface BrowserContextPort {
+export interface BrowserContextPort {
+  pages(): BrowserPagePort[];
   newPage(): Promise<BrowserPagePort>;
   cookies(urls?: string | string[]): Promise<BrowserCookie[]>;
   close(): Promise<void>;
@@ -165,18 +166,20 @@ export function credentialCandidates(
 function executableFromPath(
   names: string[],
   env: Record<string, string | undefined>,
+  platform: NodeJS.Platform,
 ): string[] {
   const path = env.PATH;
   if (!path) {
     return [];
   }
+  const pathApi = platform === "win32" ? win32 : posix;
   const candidates: string[] = [];
-  for (const directory of path.split(delimiter)) {
+  for (const directory of path.split(pathApi.delimiter)) {
     if (!directory) {
       continue;
     }
     for (const name of names) {
-      candidates.push(join(directory, name));
+      candidates.push(pathApi.join(directory, name));
     }
   }
   return candidates;
@@ -185,14 +188,15 @@ function executableFromPath(
 export function browserExecutableCandidates(
   env: Record<string, string | undefined> = process.env,
   platform = process.platform,
+  fileExists: (path: string) => boolean = existsSync,
 ): string[] {
-  const configured = env.LEETCODE_CLI_BROWSER_PATH;
-  const candidates: string[] = configured ? [configured] : [];
+  const candidates: string[] = [];
+  const pathApi = platform === "win32" ? win32 : posix;
 
   if (platform === "darwin") {
     candidates.push(
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-      join(
+      pathApi.join(
         homedir(),
         "Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
       ),
@@ -209,8 +213,8 @@ export function browserExecutableCandidates(
         continue;
       }
       candidates.push(
-        join(root, "Google", "Chrome", "Application", "chrome.exe"),
-        join(root, "Microsoft", "Edge", "Application", "msedge.exe"),
+        pathApi.join(root, "Google", "Chrome", "Application", "chrome.exe"),
+        pathApi.join(root, "Microsoft", "Edge", "Application", "msedge.exe"),
       );
     }
   } else {
@@ -225,11 +229,68 @@ export function browserExecutableCandidates(
           "microsoft-edge-stable",
         ],
         env,
+        platform,
       ),
     );
   }
 
-  return [...new Set(candidates)].filter((candidate) => existsSync(candidate));
+  return [...new Set(candidates)].filter((candidate) => fileExists(candidate));
+}
+
+export type BrowserLaunchCandidate =
+  | { executablePath: string; headless: boolean }
+  | { channel: "chrome" | "msedge"; headless: boolean };
+
+export function browserLaunchCandidates(
+  env: Record<string, string | undefined> = process.env,
+  platform = process.platform,
+  fileExists: (path: string) => boolean = existsSync,
+): BrowserLaunchCandidate[] {
+  const candidates: BrowserLaunchCandidate[] = [];
+  const configured = env.LEETCODE_CLI_BROWSER_PATH;
+  if (configured) {
+    candidates.push({ executablePath: configured, headless: false });
+  }
+
+  candidates.push(
+    { channel: "chrome", headless: false },
+    { channel: "msedge", headless: false },
+  );
+
+  for (const executablePath of browserExecutableCandidates(
+    env,
+    platform,
+    fileExists,
+  )) {
+    if (executablePath !== configured) {
+      candidates.push({ executablePath, headless: false });
+    }
+  }
+  return candidates;
+}
+
+export async function launchBrowserWithCandidates(
+  profileDirectory: string,
+  candidates: BrowserLaunchCandidate[],
+  launchPersistentContext: (
+    profileDirectory: string,
+    options: BrowserLaunchCandidate,
+  ) => Promise<BrowserContextPort>,
+): Promise<BrowserContextPort> {
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      return await launchPersistentContext(profileDirectory, candidate);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw new AppError(
+    "AUTH_BROWSER_UNAVAILABLE",
+    "Could not launch Google Chrome or Microsoft Edge for LeetCode login.",
+    { cause: lastError },
+  );
 }
 
 async function launchSystemBrowser(
@@ -247,41 +308,14 @@ async function launchSystemBrowser(
     );
   }
 
-  let lastError: unknown;
-  for (const executablePath of browserExecutableCandidates(env)) {
-    try {
-      const context = await playwright.chromium.launchPersistentContext(
-        profileDirectory,
-        {
-          executablePath,
-          headless: false,
-        },
-      );
-      return context as unknown as BrowserContextPort;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
-  for (const channel of ["chrome", "msedge"] as const) {
-    try {
-      const context = await playwright.chromium.launchPersistentContext(
-        profileDirectory,
-        {
-          channel,
-          headless: false,
-        },
-      );
-      return context as unknown as BrowserContextPort;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
-  throw new AppError(
-    "AUTH_BROWSER_UNAVAILABLE",
-    "Could not launch Google Chrome or Microsoft Edge for LeetCode login.",
-    { cause: lastError },
+  return launchBrowserWithCandidates(
+    profileDirectory,
+    browserLaunchCandidates(env),
+    async (directory, options) =>
+      (await playwright.chromium.launchPersistentContext(
+        directory,
+        options,
+      )) as unknown as BrowserContextPort,
   );
 }
 
@@ -374,7 +408,7 @@ export class PlaywrightBrowserAuthDriver implements BrowserAuthDriver {
       context.on("close", () => {
         closed = true;
       });
-      const page = await context.newPage();
+      const page = context.pages()[0] ?? (await context.newPage());
       await page.goto(`${this.origin}/accounts/login/`, {
         waitUntil: "domcontentloaded",
         timeout: 30_000,

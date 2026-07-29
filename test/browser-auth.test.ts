@@ -1,8 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import {
   PlaywrightBrowserAuthDriver,
+  browserLaunchCandidates,
   credentialCandidates,
+  launchBrowserWithCandidates,
   type BrowserCookie,
+  type BrowserLaunchCandidate,
 } from "../src/browser-auth.ts";
 import { AppError } from "../src/errors.ts";
 
@@ -42,20 +45,95 @@ describe("browser authentication", () => {
     ]);
   });
 
-  test("waits for cookies, validates them, and cleans up the isolated profile", async () => {
+  test("orders an explicit browser first, then channels, then discovered executables", () => {
+    const localChrome =
+      "C:\\Users\\coder\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe";
+    const programFilesEdge =
+      "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe";
+    const explicit = "D:\\Portable\\Chrome\\chrome.exe";
+    const existing = new Set([localChrome, programFilesEdge]);
+    const env = {
+      LEETCODE_CLI_BROWSER_PATH: explicit,
+      LOCALAPPDATA: "C:\\Users\\coder\\AppData\\Local",
+      PROGRAMFILES: "C:\\Program Files",
+    };
+
+    expect(
+      browserLaunchCandidates(env, "win32", (path) => existing.has(path)),
+    ).toEqual([
+      { executablePath: explicit, headless: false },
+      { channel: "chrome", headless: false },
+      { channel: "msedge", headless: false },
+      { executablePath: localChrome, headless: false },
+      { executablePath: programFilesEdge, headless: false },
+    ]);
+
+    expect(
+      browserLaunchCandidates(
+        { LOCALAPPDATA: env.LOCALAPPDATA },
+        "win32",
+        (path) => path === localChrome,
+      ),
+    ).toEqual([
+      { channel: "chrome", headless: false },
+      { channel: "msedge", headless: false },
+      { executablePath: localChrome, headless: false },
+    ]);
+  });
+
+  test("attempts browser launch candidates in order and stops at the first success", async () => {
+    const candidates: BrowserLaunchCandidate[] = [
+      { executablePath: "/explicit/chrome", headless: false },
+      { channel: "chrome", headless: false },
+      { channel: "msedge", headless: false },
+      { executablePath: "/discovered/chrome", headless: false },
+    ];
+    const attempts: BrowserLaunchCandidate[] = [];
+    const context = {
+      pages: () => [],
+      newPage: async () => ({ goto: async () => {} }),
+      cookies: async (): Promise<BrowserCookie[]> => [],
+      close: async () => {},
+      on: () => {},
+    };
+
+    const result = await launchBrowserWithCandidates(
+      "/tmp/auth-profile",
+      candidates,
+      async (profileDirectory, candidate) => {
+        expect(profileDirectory).toBe("/tmp/auth-profile");
+        attempts.push(candidate);
+        if (candidate !== candidates[2]) {
+          throw new Error("unavailable");
+        }
+        return context;
+      },
+    );
+
+    expect(result).toBe(context);
+    expect(attempts).toEqual(candidates.slice(0, 3));
+  });
+
+  test("reuses the persistent context's initial page, validates cookies, and cleans up", async () => {
     let now = 0;
     let closed = false;
+    let newPageCalls = 0;
     const state = { removedPath: "", navigatedTo: "" };
     let closeListener = () => {};
+    const initialPage = {
+      goto: async (url: string) => {
+        state.navigatedTo = url;
+      },
+    };
     const context = {
       on: (_event: "close", listener: () => void) => {
         closeListener = listener;
       },
-      newPage: async () => ({
-        goto: async (url: string) => {
-          state.navigatedTo = url;
-        },
-      }),
+      pages: () => [initialPage],
+      newPage: async () => {
+        newPageCalls += 1;
+        return initialPage;
+      },
       cookies: async () => [
         cookie("LEETCODE_SESSION", "browser-session"),
         cookie("csrftoken", "browser-csrf"),
@@ -97,8 +175,45 @@ describe("browser authentication", () => {
     });
     expect(validated).toEqual(["browser-session:browser-csrf"]);
     expect(state.navigatedTo).toBe("https://leetcode.com/accounts/login/");
+    expect(newPageCalls).toBe(0);
     expect(closed).toBe(true);
     expect(state.removedPath).toBe("/tmp/exact-auth-profile");
+  });
+
+  test("creates a page when the persistent context has no initial page", async () => {
+    let newPageCalls = 0;
+    let navigatedTo = "";
+    const context = {
+      on: () => {},
+      pages: () => [],
+      newPage: async () => {
+        newPageCalls += 1;
+        return {
+          goto: async (url: string) => {
+            navigatedTo = url;
+          },
+        };
+      },
+      cookies: async () => [
+        cookie("LEETCODE_SESSION", "fallback-session"),
+        cookie("csrftoken", "fallback-csrf"),
+      ],
+      close: async () => {},
+    };
+    const driver = new PlaywrightBrowserAuthDriver({
+      launchContext: async () => context,
+      makeTempDirectory: async () => "/tmp/no-initial-page-profile",
+      removeTempDirectory: async () => {},
+      settleMs: 0,
+    });
+
+    await driver.acquireCredentials({
+      timeoutMs: 100,
+      validate: async () => ({ username: "coder" }),
+    });
+
+    expect(newPageCalls).toBe(1);
+    expect(navigatedTo).toBe("https://leetcode.com/accounts/login/");
   });
 
   test("treats a user-closed browser as cancellation and still cleans up", async () => {
@@ -108,6 +223,7 @@ describe("browser authentication", () => {
       on: (_event: "close", listener: () => void) => {
         closeListener = listener;
       },
+      pages: () => [],
       newPage: async () => ({ goto: async () => {} }),
       cookies: async (): Promise<BrowserCookie[]> => {
         closeListener();
@@ -142,6 +258,7 @@ describe("browser authentication", () => {
     let closed = false;
     const context = {
       on: () => {},
+      pages: () => [],
       newPage: async () => ({ goto: async () => {} }),
       cookies: async (): Promise<BrowserCookie[]> => [],
       close: async () => {
@@ -180,6 +297,7 @@ describe("browser authentication", () => {
     const progress: string[] = [];
     const context = {
       on: () => {},
+      pages: () => [],
       newPage: async () => ({ goto: async () => {} }),
       cookies: async () => [
         cookie("LEETCODE_SESSION", "retry-session"),
@@ -233,6 +351,7 @@ describe("browser authentication", () => {
     let validations = 0;
     const context = {
       on: () => {},
+      pages: () => [],
       newPage: async () => ({ goto: async () => {} }),
       cookies: async () => [
         cookie("LEETCODE_SESSION", "timeout-session"),
@@ -277,6 +396,7 @@ describe("browser authentication", () => {
       let validations = 0;
       const context = {
         on: () => {},
+        pages: () => [],
         newPage: async () => ({ goto: async () => {} }),
         cookies: async () => [
           cookie("LEETCODE_SESSION", "invalid-session"),
@@ -310,6 +430,7 @@ describe("browser authentication", () => {
     const progress: string[] = [];
     const context = {
       on: () => {},
+      pages: () => [],
       newPage: async () => ({ goto: async () => {} }),
       cookies: async () => [
         cookie("LEETCODE_SESSION", "cleanup-session-secret"),

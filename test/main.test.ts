@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { canLaunchTui, runMain } from "../src/main.ts";
 
 describe("CLI entry point", () => {

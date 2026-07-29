@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Database } from "bun:sqlite";
+import Database from "better-sqlite3";
 import {
   SqliteAttemptStore,
   defaultAttemptDatabasePath,
@@ -83,8 +83,8 @@ function result(
 function memoryStore(options: {
   now?: () => Date;
   createId?: () => string;
-} = {}): { database: Database; store: SqliteAttemptStore } {
-  const database = new Database(":memory:", { strict: true });
+} = {}): { database: Database.Database; store: SqliteAttemptStore } {
+  const database = new Database(":memory:");
   const store = new SqliteAttemptStore({ database, ...options });
   stores.push(store);
   return { database, store };
@@ -137,6 +137,12 @@ describe("SqliteAttemptStore", () => {
     expect(
       store.latest("leetcode:two-sum", "coder")?.sourceHash,
     ).toBe(hashSource(SOURCE_SNAPSHOT));
+  });
+
+  test("returns null when no local attempt exists", () => {
+    const { store } = memoryStore();
+
+    expect(store.latest("leetcode:missing", "coder")).toBeNull();
   });
 
   test("prepares locally before attaching a remote submission id", () => {
@@ -218,7 +224,7 @@ describe("SqliteAttemptStore", () => {
       ),
     ).toThrow(expect.objectContaining({ code: "INVALID_USAGE" }));
     expect(
-      database.query("SELECT COUNT(*) AS count FROM attempts").get(),
+      database.prepare("SELECT COUNT(*) AS count FROM attempts").get(),
     ).toEqual({ count: 0 });
   });
 
@@ -229,7 +235,7 @@ describe("SqliteAttemptStore", () => {
       expect.objectContaining({ code: "LOCAL_STORE_ERROR" }),
     );
     expect(
-      database.query("SELECT COUNT(*) AS count FROM attempts").get(),
+      database.prepare("SELECT COUNT(*) AS count FROM attempts").get(),
     ).toEqual({ count: 0 });
   });
 
@@ -399,8 +405,8 @@ describe("SqliteAttemptStore", () => {
   });
 
   test("migrates a v1 database to v2 without losing submission history", () => {
-    const database = new Database(":memory:", { strict: true });
-    database.run(`CREATE TABLE attempts (
+    const database = new Database(":memory:");
+    database.exec(`CREATE TABLE attempts (
       local_id TEXT PRIMARY KEY,
       origin TEXT NOT NULL,
       account_username TEXT,
@@ -420,11 +426,11 @@ describe("SqliteAttemptStore", () => {
       updated_at TEXT NOT NULL,
       UNIQUE (origin, remote_submission_id)
     ) STRICT;`);
-    database.run(
+    database.exec(
       "CREATE INDEX attempts_problem_idx ON attempts (origin, account_username, problem_ref, created_at DESC);",
     );
     database
-      .query(
+      .prepare(
         `INSERT INTO attempts (
           local_id, origin, account_username, problem_ref, title_slug,
           remote_submission_id, language, source_path, source_hash,
@@ -446,7 +452,7 @@ describe("SqliteAttemptStore", () => {
         "2026-07-29T10:00:00.000Z",
         "2026-07-29T10:00:00.000Z",
       );
-    database.run("PRAGMA user_version = 1;");
+    database.pragma("user_version = 1");
 
     const store = new SqliteAttemptStore({
       database,
@@ -455,7 +461,7 @@ describe("SqliteAttemptStore", () => {
     stores.push(store);
 
     expect(
-      database.query("PRAGMA user_version;").get(),
+      database.prepare("PRAGMA user_version;").get(),
     ).toEqual({ user_version: 2 });
     expect(store.latest("leetcode:two-sum", "coder")).toMatchObject({
       localId: "v1-local",
@@ -464,7 +470,7 @@ describe("SqliteAttemptStore", () => {
       sourceSnapshot: SOURCE_SNAPSHOT,
     });
     const remoteColumn = (
-      database.query("PRAGMA table_info(attempts);").all() as Array<{
+      database.prepare("PRAGMA table_info(attempts);").all() as Array<{
         name: string;
         notnull: number;
       }>
@@ -481,7 +487,7 @@ describe("SqliteAttemptStore", () => {
     const { database, store } = memoryStore({ createId: () => "local-bad" });
     store.createPending(pending());
     database
-      .query(
+      .prepare(
         "UPDATE attempts SET state = 'completed', accepted = 0, result_json = ? WHERE local_id = ?",
       )
       .run("not-json-and-no-source-leak", "local-bad");
@@ -495,7 +501,7 @@ describe("SqliteAttemptStore", () => {
     const { database, store } = memoryStore({ createId: () => "local-corrupt-source" });
     store.createPending(pending());
     database
-      .query("UPDATE attempts SET source_snapshot = ? WHERE local_id = ?")
+      .prepare("UPDATE attempts SET source_snapshot = ? WHERE local_id = ?")
       .run("tampered source", "local-corrupt-source");
 
     expect(() => store.list("leetcode:two-sum", "coder")).toThrow(
@@ -510,7 +516,7 @@ describe("SqliteAttemptStore", () => {
     const { database, store } = memoryStore({ createId: () => "local-bad-code" });
     store.createPending(pending());
     database
-      .query("UPDATE attempts SET error_code = ? WHERE local_id = ?")
+      .prepare("UPDATE attempts SET error_code = ? WHERE local_id = ?")
       .run("NOT_AN_APP_ERROR", "local-bad-code");
 
     expect(() => store.list("leetcode:two-sum", "coder")).toThrow(

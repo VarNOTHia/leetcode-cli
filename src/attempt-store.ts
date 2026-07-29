@@ -1,8 +1,8 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { Database } from "bun:sqlite";
+import { dirname, posix, win32 } from "node:path";
+import Database from "better-sqlite3";
 import { z } from "zod";
 import type { AppErrorCode } from "./errors.ts";
 import { AppError } from "./errors.ts";
@@ -94,7 +94,7 @@ export interface AttemptStore {
 }
 
 export interface SqliteAttemptStoreOptions {
-  database?: Database;
+  database?: Database.Database;
   databasePath?: string;
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
@@ -216,22 +216,25 @@ export function defaultAttemptDatabasePath(
     "databasePath" | "env" | "platform" | "homeDirectory"
   > = {},
 ): string {
+  const platform = options.platform ?? process.platform;
+  const pathApi = platform === "win32" ? win32 : posix;
   if (options.databasePath !== undefined) {
-    return isAbsolute(options.databasePath)
+    return pathApi.isAbsolute(options.databasePath)
       ? options.databasePath
-      : resolve(options.databasePath);
+      : pathApi.resolve(options.databasePath);
   }
   const env = options.env ?? process.env;
   const configured = env.LEETCODE_CLI_DATA_DIR;
   if (configured?.length) {
-    const directory = isAbsolute(configured) ? configured : resolve(configured);
-    return join(directory, "attempts.sqlite3");
+    const directory = pathApi.isAbsolute(configured)
+      ? configured
+      : pathApi.resolve(configured);
+    return pathApi.join(directory, "attempts.sqlite3");
   }
 
-  const platform = options.platform ?? process.platform;
   const home = options.homeDirectory ?? homedir();
   if (platform === "darwin") {
-    return join(
+    return pathApi.join(
       home,
       "Library",
       "Application Support",
@@ -241,27 +244,29 @@ export function defaultAttemptDatabasePath(
   }
   if (platform === "win32") {
     const localAppData = env.LOCALAPPDATA;
-    return join(
-      localAppData?.length ? localAppData : join(home, "AppData", "Local"),
+    return pathApi.join(
+      localAppData?.length
+        ? localAppData
+        : pathApi.join(home, "AppData", "Local"),
       "leetcode-cli",
       "attempts.sqlite3",
     );
   }
-  return join(
+  return pathApi.join(
     env.XDG_DATA_HOME?.length
       ? env.XDG_DATA_HOME
-      : join(home, ".local", "share"),
+      : pathApi.join(home, ".local", "share"),
     "leetcode-cli",
     "attempts.sqlite3",
   );
 }
 
-function openProductionDatabase(path: string): Database {
+function openProductionDatabase(path: string): Database.Database {
   const directory = dirname(path);
   try {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     safeChmod(directory, 0o700);
-    const database = new Database(path, { create: true, strict: true });
+    const database = new Database(path, { timeout: 5_000 });
     safeChmod(path, 0o600);
     return database;
   } catch (error) {
@@ -275,10 +280,10 @@ function openProductionDatabase(path: string): Database {
 type AttemptsTableName = "attempts" | "attempts_v2_migration";
 
 function createAttemptsTable(
-  database: Database,
+  database: Database.Database,
   tableName: AttemptsTableName,
 ): void {
-  database.run(`CREATE TABLE ${tableName} (
+  database.exec(`CREATE TABLE ${tableName} (
     local_id TEXT PRIMARY KEY,
     origin TEXT NOT NULL,
     account_username TEXT,
@@ -307,8 +312,8 @@ function createAttemptsTable(
   ) STRICT;`);
 }
 
-function createProblemIndex(database: Database): void {
-  database.run(
+function createProblemIndex(database: Database.Database): void {
+  database.exec(
     "CREATE INDEX attempts_problem_idx ON attempts (origin, account_username, problem_ref, created_at DESC);",
   );
 }
@@ -354,7 +359,7 @@ function validateRemoteSubmissionId(remoteSubmissionId: string): void {
 }
 
 export class SqliteAttemptStore implements AttemptStore {
-  private readonly database: Database;
+  private readonly database: Database.Database;
   private readonly ownsDatabase: boolean;
   private readonly now: () => Date;
   private readonly createId: () => string;
@@ -392,7 +397,7 @@ export class SqliteAttemptStore implements AttemptStore {
           );
         }
         const change = this.database
-          .query(
+          .prepare(
             `UPDATE attempts
              SET remote_submission_id = ?, state = 'pending',
                  error_code = NULL, error_message = NULL, updated_at = ?
@@ -432,7 +437,7 @@ export class SqliteAttemptStore implements AttemptStore {
           );
         }
         const change = this.database
-          .query(
+          .prepare(
             `UPDATE attempts
              SET state = 'start_unknown', accepted = NULL, result_json = NULL,
                  error_code = ?, error_message = ?, updated_at = ?
@@ -468,7 +473,7 @@ export class SqliteAttemptStore implements AttemptStore {
           );
         }
         const change = this.database
-          .query(
+          .prepare(
             "DELETE FROM attempts WHERE local_id = ? AND state = 'prepared'",
           )
           .run(localId);
@@ -503,7 +508,7 @@ export class SqliteAttemptStore implements AttemptStore {
     try {
       return this.database.transaction(() => {
         this.database
-          .query(
+          .prepare(
             `INSERT INTO attempts (
               local_id, origin, account_username, problem_ref, title_slug,
               remote_submission_id, language, source_path, source_hash,
@@ -564,7 +569,7 @@ export class SqliteAttemptStore implements AttemptStore {
           );
         }
         const change = this.database
-          .query(
+          .prepare(
             `UPDATE attempts
              SET state = 'completed', accepted = ?, result_json = ?,
                  error_code = NULL, error_message = NULL, updated_at = ?
@@ -604,7 +609,7 @@ export class SqliteAttemptStore implements AttemptStore {
           );
         }
         const change = this.database
-          .query(
+          .prepare(
             `UPDATE attempts
              SET state = 'unknown', accepted = NULL, result_json = NULL,
                  error_code = ?, error_message = ?, updated_at = ?
@@ -632,13 +637,13 @@ export class SqliteAttemptStore implements AttemptStore {
     origin = DEFAULT_ORIGIN,
   ): SubmissionAttempt | null {
     const row = this.database
-      .query(
+      .prepare(
         `SELECT * FROM attempts
          WHERE origin = ? AND account_username IS ? AND problem_ref = ?
          ORDER BY created_at DESC, rowid DESC LIMIT 1`,
       )
       .get(normalizeOrigin(origin), accountUsername, problemRef);
-    return row === null ? null : this.decodeRow(row);
+    return row === undefined ? null : this.decodeRow(row);
   }
 
   list(
@@ -647,7 +652,7 @@ export class SqliteAttemptStore implements AttemptStore {
     origin = DEFAULT_ORIGIN,
   ): SubmissionAttempt[] {
     const rows = this.database
-      .query(
+      .prepare(
         `SELECT * FROM attempts
          WHERE origin = ? AND account_username IS ? AND problem_ref = ?
          ORDER BY created_at DESC, rowid DESC`,
@@ -670,7 +675,7 @@ export class SqliteAttemptStore implements AttemptStore {
     }
     const placeholders = problemRefs.map(() => "?").join(", ");
     const rows = this.database
-      .query(
+      .prepare(
         `SELECT problem_ref,
                 MAX(CASE WHEN state = 'completed' AND accepted = 1
                          THEN 1 ELSE 0 END) AS has_accepted,
@@ -706,16 +711,16 @@ export class SqliteAttemptStore implements AttemptStore {
 
   close(): void {
     if (this.ownsDatabase) {
-      this.database.close(false);
+      this.database.close();
     }
   }
 
   private initialize(): void {
     try {
-      this.database.run("PRAGMA journal_mode = DELETE;");
-      this.database.run("PRAGMA synchronous = FULL;");
-      this.database.run("PRAGMA busy_timeout = 5000;");
-      const versionRow = this.database.query("PRAGMA user_version;").get() as
+      this.database.pragma("journal_mode = DELETE");
+      this.database.pragma("synchronous = FULL");
+      this.database.pragma("busy_timeout = 5000");
+      const versionRow = this.database.prepare("PRAGMA user_version;").get() as
         | { user_version: number }
         | null;
       const version = versionRow?.user_version ?? 0;
@@ -728,12 +733,12 @@ export class SqliteAttemptStore implements AttemptStore {
         this.database.transaction(() => {
           createAttemptsTable(this.database, "attempts");
           createProblemIndex(this.database);
-          this.database.run(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+          this.database.pragma(`user_version = ${SCHEMA_VERSION}`);
         })();
       } else if (version === 1) {
         this.database.transaction(() => {
           createAttemptsTable(this.database, "attempts_v2_migration");
-          this.database.run(`INSERT INTO attempts_v2_migration (
+          this.database.exec(`INSERT INTO attempts_v2_migration (
             local_id, origin, account_username, problem_ref, title_slug,
             remote_submission_id, language, source_path, source_hash,
             source_snapshot, state, accepted, result_json, error_code,
@@ -745,13 +750,13 @@ export class SqliteAttemptStore implements AttemptStore {
                  error_message, created_at, updated_at
           FROM attempts
           ORDER BY rowid;`);
-          this.database.run("DROP INDEX IF EXISTS attempts_problem_idx;");
-          this.database.run("DROP TABLE attempts;");
-          this.database.run(
+          this.database.exec("DROP INDEX IF EXISTS attempts_problem_idx;");
+          this.database.exec("DROP TABLE attempts;");
+          this.database.exec(
             "ALTER TABLE attempts_v2_migration RENAME TO attempts;",
           );
           createProblemIndex(this.database);
-          this.database.run(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+          this.database.pragma(`user_version = ${SCHEMA_VERSION}`);
         })();
       }
     } catch (error) {
@@ -766,12 +771,12 @@ export class SqliteAttemptStore implements AttemptStore {
     let row: unknown;
     try {
       row = this.database
-        .query("SELECT * FROM attempts WHERE local_id = ? LIMIT 1")
+        .prepare("SELECT * FROM attempts WHERE local_id = ? LIMIT 1")
         .get(localId);
     } catch (error) {
       throw localStoreError("Could not read the local submission history.", error);
     }
-    if (row === null) {
+    if (row === undefined) {
       throw localStoreError("The local submission record was not found.");
     }
     return this.decodeRow(row);

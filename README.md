@@ -1,6 +1,6 @@
 # leetcode-cli
 
-一个用 Bun + Ink 实现的 LeetCode 终端客户端。它面向两种使用方式：
+一个用 Node.js + Ink 实现的 LeetCode 终端客户端。它面向两种使用方式：
 
 - 用 TUI 找题、看题、Run 和 Submit；
 - Agent 或脚本调用稳定的 headless 命令与单行 JSON 输出。
@@ -11,12 +11,24 @@
 
 ## 安装与启动
 
-要求 Bun 1.3+：
+要求 Node.js 24 LTS 与 pnpm 10：
 
 ```bash
-bun install
-bun run check
-bun link
+pnpm install --frozen-lockfile
+pnpm check
+pnpm link --global
+```
+
+如果机器上尚未安装 pnpm，可以在 Node 24 下先执行 `corepack enable pnpm && corepack install`，也可以执行 `npm install --global pnpm@10.15.1`。Corepack 只负责在安装/开发阶段选择仓库锁定的 pnpm 版本；已经 link 的 `lc` 由 Node 直接执行，不经过 Corepack 或 pnpm。
+
+如果全局 pnpm bin 目录尚未加入 PATH，运行 `pnpm setup` 并重新打开终端。`lc` 指向构建后的 `dist/bin.js`；`pnpm check` 已包含 build，之后修改源码只需重新执行 `pnpm build`，无需重复 link。
+
+从 Bun 版本迁移的本机应先在仓库目录解除旧链接，避免 PATH 继续命中 `~/.bun/bin/lc`：
+
+```bash
+bun unlink
+pnpm build
+pnpm link --global
 ```
 
 之后在任意解题目录中运行：
@@ -32,8 +44,8 @@ lc
 开发时也可以直接运行：
 
 ```bash
-bun run start
-bun run headless -- capabilities --format json
+pnpm start
+pnpm headless -- capabilities --format json
 ```
 
 ## TUI 使用
@@ -89,9 +101,18 @@ lc auth login
 lc auth logout
 ```
 
-`auth login` 会启动独立、临时、可见的 Chrome/Edge Profile。账号、密码、SSO、2FA 和 CAPTCHA 都由用户在浏览器中完成；CLI 只读取登录后产生的 Cookie，用 `userStatus` 验证，再存入系统凭据管理器。它不会读取日常浏览器 Profile。
+`auth login` 会启动独立、临时、可见的 Chrome/Edge Profile。账号、密码、SSO、2FA 和 CAPTCHA 都由用户在浏览器中完成；CLI 只读取登录后产生的 Cookie，用 `userStatus` 验证，再写入用户配置文件。它不会读取日常浏览器 Profile。启动顺序是显式的 `LEETCODE_CLI_BROWSER_PATH`、Chrome channel、Edge channel，最后才回退到自动发现的浏览器路径。
 
-也可以在 shell 或项目 `.env` 中提供两个环境变量；Bun 会读取 `.env`，本仓库默认忽略 `.env*`。环境变量优先，并被视为只读覆盖：存在覆盖时，浏览器登录和本地 logout 不会暗中修改另一份 Keychain 账号。若要改用浏览器登录，先 unset 或删除这两个变量；空赋值同样算显式覆盖。
+Cookie 以明文 TOML 保存在：
+
+- macOS / Linux：`~/.leetcode-cli/config.toml`
+- Windows：`C:\Users\<用户名>\.leetcode-cli\config.toml`
+
+文件只包含 CLI 获取的 Cookie、账号名和保存时间，不包含 LeetCode 密码。写入使用同目录临时文件和原子替换；在 POSIX 平台上目录和文件权限分别设为 `0700` / `0600`，Windows 则继承用户 Profile 的 ACL。明文的取舍是减少原生依赖与系统弹窗，但同一系统用户下运行的其他进程仍可能读取它，因此不要把该文件提交到 Git、上传网盘或发送给其他人。
+
+每台设备推荐各自运行一次 `lc auth login`。手工复制配置文件也能复制当前 Session，但该 Cookie 等同于登录权限，而且可能被 LeetCode 失效；CLI 不提供自动跨设备同步。早期 Bun/系统钥匙串版本的凭据不会自动迁移或删除，升级后重新登录一次即可；确认新配置可用后，可自行在 Keychain Access 或 Windows Credential Manager 中删除旧的 `leetcode-cli` 条目。
+
+也可以在启动 `lc` 的 shell 中提供两个环境变量。Node 版本不会自动读取当前项目的 `.env`，避免 CLI 意外继承无关项目的秘密；如需环境变量认证，请由 shell、密码管理器或显式的 Node `--env-file` 流程注入。环境变量优先，并被视为只读覆盖：存在覆盖时，浏览器登录和本地 logout 不会暗中修改配置文件。若要改用浏览器登录，先 unset 这两个变量；空赋值同样算显式覆盖。
 
 不要把 Cookie 放进命令参数、issue、聊天或版本控制。CLI 不打印凭据，也拒绝把它们发送到自定义 origin。
 
@@ -180,4 +201,4 @@ Wrong Answer 等结果仍是 `ok: true`、`accepted: false`，退出码为 `10`�
 
 它暂不包含本地 OJ、本地编译/沙箱、隐藏测试、题解/评论、LeetCode CN、远端历史导入、VS Code 扩展或单文件可执行分发。这里的 “Run” 仍然是 LeetCode Remote Run Code，不是本地判题。
 
-Playwright 在 Bun 下属于实测兼容而非上游正式支持。当前使用 `playwright-core` 与外置 `node_modules`；不要把它内联进 `bun build --compile`，其动态模块目前不适合 Bun 单文件编译。本 Sprint 的本地安装方式是 `bun link`。
+浏览器登录运行在 Playwright 正式支持的 Node.js runtime 上，当前使用 `playwright-core` 控制本机已安装的 Chrome 或 Edge。企业浏览器策略、网络代理和 LeetCode 风控仍可能阻止自动化登录。本 Sprint 的本地安装方式是构建后执行 `pnpm link --global`，尚不提供单文件可执行分发。

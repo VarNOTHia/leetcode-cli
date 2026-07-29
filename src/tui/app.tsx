@@ -461,8 +461,8 @@ export function TuiApp({ services, workingDirectory }: TuiAppProps) {
         setNotice({
           tone: "info",
           message: changed
-            ? "Local Keychain credentials removed; the browser session was not revoked."
-            : "No local Keychain credentials were stored.",
+            ? "Credentials removed from the user config file; the browser session was not revoked."
+            : "No credentials were stored in the user config file.",
         });
       }
     });
@@ -1029,7 +1029,7 @@ export function TuiApp({ services, workingDirectory }: TuiAppProps) {
         <Text>Account: {authStatus?.username ?? "(unknown)"}</Text>
         <Text>Source: {authStatus?.source ?? "(none)"}</Text>
         <Text>Writable: {authStatus?.writable === false ? "no" : "yes"}</Text>
-        <Text dimColor>Logout removes only local Keychain credentials. It never revokes the browser session.</Text>
+        <Text dimColor>Logout removes credentials only from the user config file. It never revokes the browser session.</Text>
       </Box>
     );
   } else if (screen.kind === "auth-required") {

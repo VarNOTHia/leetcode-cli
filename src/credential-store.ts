@@ -3,10 +3,12 @@ import type {
   LeetCodeCredentials,
   ResolvedCredentials,
 } from "./contracts.ts";
+import {
+  TomlCredentialConfigFile,
+  type CredentialConfigFile,
+  type StoredCredentialRecord,
+} from "./credential-config.ts";
 import { AppError } from "./errors.ts";
-
-const KEYCHAIN_SERVICE = "leetcode-cli";
-const KEYCHAIN_NAME = "leetcode.com/default";
 
 const credentialSchema = z.object({
   session: z.string().min(1).refine((value) => !/[\r\n;]/.test(value)),
@@ -22,16 +24,6 @@ const storedCredentialSchema = z.object({
   storedAt: z.string(),
 });
 
-export interface SecretBackend {
-  get(options: { service: string; name: string }): Promise<string | null>;
-  set(options: {
-    service: string;
-    name: string;
-    value: string;
-  }): Promise<void>;
-  delete(options: { service: string; name: string }): Promise<boolean>;
-}
-
 export interface CredentialStore {
   load(): Promise<ResolvedCredentials | null>;
   save(credentials: LeetCodeCredentials, username: string | null): Promise<void>;
@@ -41,21 +33,21 @@ export interface CredentialStore {
 
 export interface LeetCodeCredentialStoreOptions {
   env: Record<string, string | undefined>;
-  secrets?: SecretBackend | null;
+  configFile?: CredentialConfigFile | null;
   now?: () => Date;
 }
 
 export class LeetCodeCredentialStore implements CredentialStore {
   private readonly env: Record<string, string | undefined>;
-  private readonly secrets: SecretBackend | null;
+  private readonly configFile: CredentialConfigFile | null;
   private readonly now: () => Date;
 
   constructor(options: LeetCodeCredentialStoreOptions) {
     this.env = options.env;
-    this.secrets =
-      options.secrets === undefined
-        ? (Bun.secrets as SecretBackend)
-        : options.secrets;
+    this.configFile =
+      options.configFile === undefined
+        ? new TomlCredentialConfigFile()
+        : options.configFile;
     this.now = options.now ?? (() => new Date());
   }
 
@@ -97,44 +89,31 @@ export class LeetCodeCredentialStore implements CredentialStore {
       };
     }
 
-    if (this.secrets === null) {
+    if (this.configFile === null) {
       return null;
     }
 
-    let serialized: string | null;
+    let decoded: unknown | null;
     try {
-      serialized = await this.secrets.get({
-        service: KEYCHAIN_SERVICE,
-        name: KEYCHAIN_NAME,
-      });
+      decoded = await this.configFile.read();
     } catch (error) {
       throw new AppError(
         "AUTH_STORE_ERROR",
-        "Could not read LeetCode credentials from the system credential store.",
-        { cause: error },
-      );
-    }
-    if (serialized === null) {
-      return null;
-    }
-
-    let decoded: unknown;
-    try {
-      decoded = JSON.parse(serialized) as unknown;
-    } catch (error) {
-      throw new AppError(
-        "AUTH_STORE_ERROR",
-        "Stored LeetCode credentials are invalid; run 'lc auth login --force' to replace them.",
+        "Could not read LeetCode credentials from the user config file.",
         {
           cause: error,
           details: {
-            source: "keychain",
-            reason: "invalid_json",
-            hint: "Run 'lc auth login --force' to replace the damaged credentials.",
+            source: "config",
+            hint:
+              "Run 'lc auth login --force' to replace the user config file, or repair/remove it manually.",
           },
         },
       );
     }
+    if (decoded === null) {
+      return null;
+    }
+
     const parsed = storedCredentialSchema.safeParse(decoded);
     if (!parsed.success) {
       throw new AppError(
@@ -142,7 +121,7 @@ export class LeetCodeCredentialStore implements CredentialStore {
         "Stored LeetCode credentials are invalid; run 'lc auth login --force' to replace them.",
         {
           details: {
-            source: "keychain",
+            source: "config",
             reason: "schema_validation_failed",
             hint: "Run 'lc auth login --force' to replace the damaged credentials.",
           },
@@ -154,7 +133,7 @@ export class LeetCodeCredentialStore implements CredentialStore {
         session: parsed.data.session,
         csrfToken: parsed.data.csrfToken,
       },
-      source: "keychain",
+      source: "config",
       writable: true,
     };
   }
@@ -164,10 +143,10 @@ export class LeetCodeCredentialStore implements CredentialStore {
     username: string | null,
   ): Promise<void> {
     this.assertEnvironmentDoesNotOverride("save");
-    if (this.secrets === null) {
+    if (this.configFile === null) {
       throw new AppError(
         "AUTH_STORE_ERROR",
-        "The system credential store is unavailable.",
+        "The user config file is unavailable.",
       );
     }
     const parsed = credentialSchema.safeParse(credentials);
@@ -177,24 +156,20 @@ export class LeetCodeCredentialStore implements CredentialStore {
         "Refusing to store malformed LeetCode credentials.",
       );
     }
-    const serialized = JSON.stringify({
+    const record: StoredCredentialRecord = {
       version: 1,
       origin: "https://leetcode.com",
       session: parsed.data.session,
       csrfToken: parsed.data.csrfToken,
       username,
       storedAt: this.now().toISOString(),
-    });
+    };
     try {
-      await this.secrets.set({
-        service: KEYCHAIN_SERVICE,
-        name: KEYCHAIN_NAME,
-        value: serialized,
-      });
+      await this.configFile.write(record);
     } catch (error) {
       throw new AppError(
         "AUTH_STORE_ERROR",
-        "Could not save LeetCode credentials to the system credential store.",
+        "Could not save LeetCode credentials to the user config file.",
         { cause: error },
       );
     }
@@ -202,21 +177,18 @@ export class LeetCodeCredentialStore implements CredentialStore {
 
   async clear(): Promise<boolean> {
     this.assertEnvironmentDoesNotOverride("clear");
-    if (this.secrets === null) {
+    if (this.configFile === null) {
       throw new AppError(
         "AUTH_STORE_ERROR",
-        "The system credential store is unavailable.",
+        "The user config file is unavailable.",
       );
     }
     try {
-      return await this.secrets.delete({
-        service: KEYCHAIN_SERVICE,
-        name: KEYCHAIN_NAME,
-      });
+      return await this.configFile.clear();
     } catch (error) {
       throw new AppError(
         "AUTH_STORE_ERROR",
-        "Could not clear LeetCode credentials from the system credential store.",
+        "Could not clear LeetCode credentials from the user config file.",
         { cause: error },
       );
     }

@@ -1,13 +1,18 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { afterEach, describe, expect, test } from "vitest";
 import { AppError } from "../src/errors.ts";
 import {
   BUILTIN_STUDY_PLANS,
   LeetCodeStudyPlanProvider,
 } from "../src/study-plan-provider.ts";
+import {
+  closeTestHttpServers,
+  startTestHttpServer,
+  type TestHttpServer,
+  type TestRequestHandler,
+} from "./http-test-server.ts";
 
-type Handler = (request: Request) => Response | Promise<Response>;
-
-const servers: ReturnType<typeof Bun.serve>[] = [];
+const servers: TestHttpServer[] = [];
 
 function json(value: unknown, status = 200, headers?: HeadersInit): Response {
   return Response.json(
@@ -16,20 +21,22 @@ function json(value: unknown, status = 200, headers?: HeadersInit): Response {
   );
 }
 
-function startServer(handler: Handler): { origin: string } {
-  const server = Bun.serve({ port: 0, fetch: handler });
+async function startServer(
+  handler: TestRequestHandler,
+): Promise<{ origin: string }> {
+  const server = await startTestHttpServer(handler);
   servers.push(server);
-  return { origin: `http://127.0.0.1:${server.port}` };
+  return { origin: server.origin };
 }
 
 async function fixture(name: string): Promise<unknown> {
-  return Bun.file(new URL(`./fixtures/${name}`, import.meta.url)).json();
+  return JSON.parse(
+    await readFile(new URL(`./fixtures/${name}`, import.meta.url), "utf8"),
+  ) as unknown;
 }
 
-afterEach(() => {
-  for (const server of servers.splice(0)) {
-    server.stop(true);
-  }
+afterEach(async () => {
+  await closeTestHttpServers(servers);
 });
 
 describe("LeetCodeStudyPlanProvider", () => {
@@ -62,7 +69,7 @@ describe("LeetCodeStudyPlanProvider", () => {
 
   test("loads an anonymous Study Plan and preserves section and question order", async () => {
     const response = await fixture("study-plan-leetcode-75.json");
-    const { origin } = startServer(async (request) => {
+    const { origin } = await startServer(async (request) => {
       expect(new URL(request.url).pathname).toBe("/graphql");
       expect(request.method).toBe("POST");
       expect(request.headers.get("cookie")).toBeNull();
@@ -120,7 +127,7 @@ describe("LeetCodeStudyPlanProvider", () => {
   test("caches successful responses, clones values, refreshes, and invalidates", async () => {
     const response = await fixture("study-plan-leetcode-75.json");
     let requests = 0;
-    const { origin } = startServer(() => {
+    const { origin } = await startServer(() => {
       requests += 1;
       return json(response);
     });
@@ -197,7 +204,7 @@ describe("LeetCodeStudyPlanProvider", () => {
         },
       },
     ];
-    const { origin } = startServer(() => json(responses.shift()));
+    const { origin } = await startServer(() => json(responses.shift()));
     const provider = new LeetCodeStudyPlanProvider({
       origin,
       unsafeAllowCustomOrigin: true,
@@ -214,7 +221,7 @@ describe("LeetCodeStudyPlanProvider", () => {
   });
 
   test("maps GraphQL rejection, HTTP rate limiting, and network timeout", async () => {
-    const gql = startServer(() =>
+    const gql = await startServer(() =>
       json({ errors: [{ message: "Plan is temporarily unavailable" }] }),
     );
     const rejectedProvider = new LeetCodeStudyPlanProvider({
@@ -227,7 +234,7 @@ describe("LeetCodeStudyPlanProvider", () => {
       details: { remoteMessage: "Plan is temporarily unavailable" },
     });
 
-    const rateLimited = startServer(() =>
+    const rateLimited = await startServer(() =>
       new Response("slow down", {
         status: 429,
         headers: { "retry-after": "3" },
