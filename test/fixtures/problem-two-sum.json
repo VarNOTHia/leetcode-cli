@@ -1,0 +1,22 @@
+{
+  "data": {
+    "question": {
+      "questionId": "1",
+      "questionFrontendId": "1",
+      "title": "Two Sum",
+      "titleSlug": "two-sum",
+      "content": "<p>Given an array of integers <code>nums</code> and an integer <code>target</code>, return indices of the two numbers.</p>",
+      "sampleTestCase": "[2,7,11,15]\n9",
+      "exampleTestcases": "[2,7,11,15]\n9",
+      "metaData": "{\"name\":\"twoSum\",\"params\":[{\"name\":\"nums\",\"type\":\"integer[]\"},{\"name\":\"target\",\"type\":\"integer\"}],\"return\":{\"type\":\"integer[]\"}}",
+      "enableRunCode": true,
+      "codeSnippets": [
+        {
+          "lang": "TypeScript",
+          "langSlug": "typescript",
+          "code": "function twoSum(nums: number[], target: number): number[] {\n  return [];\n}"
+        }
+      ]
+    }
+  }
+}

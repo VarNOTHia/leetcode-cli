@@ -1,0 +1,13 @@
+{
+  "state": "SUCCESS",
+  "status_code": 10,
+  "status_msg": "Accepted",
+  "run_success": true,
+  "total_correct": 1,
+  "total_testcases": 1,
+  "runtime": "44 ms",
+  "memory": 45200000,
+  "code_output": "[0,1]",
+  "expected_output": "[0,1]",
+  "last_testcase": "[2,7,11,15]\n9"
+}

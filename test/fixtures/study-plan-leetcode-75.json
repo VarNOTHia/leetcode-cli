@@ -1,0 +1,63 @@
+{
+  "data": {
+    "studyPlanV2Detail": {
+      "slug": "leetcode-75",
+      "name": "LeetCode 75",
+      "description": "Practice a focused set of interview problems.",
+      "premiumOnly": false,
+      "planSubGroups": [
+        {
+          "slug": "array-string",
+          "name": "Array / String",
+          "questions": [
+            {
+              "title": "Merge Strings Alternately",
+              "titleSlug": "merge-strings-alternately",
+              "questionFrontendId": "1768",
+              "difficulty": "EASY",
+              "paidOnly": false,
+              "topicTags": [
+                { "name": "Two Pointers", "slug": "two-pointers" },
+                { "name": "String", "slug": "string" }
+              ]
+            },
+            {
+              "title": "Greatest Common Divisor of Strings",
+              "titleSlug": "greatest-common-divisor-of-strings",
+              "questionFrontendId": 1071,
+              "difficulty": "EASY",
+              "paidOnly": false,
+              "topicTags": null
+            }
+          ]
+        },
+        {
+          "slug": "two-pointers",
+          "name": "Two Pointers",
+          "questions": [
+            {
+              "title": "Move Zeroes",
+              "titleSlug": "move-zeroes",
+              "questionFrontendId": "283",
+              "difficulty": "EASY",
+              "paidOnly": false,
+              "topicTags": [
+                { "name": "Array", "slug": "array" }
+              ]
+            },
+            {
+              "title": "Container With Most Water",
+              "titleSlug": "container-with-most-water",
+              "questionFrontendId": "11",
+              "difficulty": "MEDIUM",
+              "paidOnly": false,
+              "topicTags": [
+                { "name": "Greedy", "slug": "greedy" }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
