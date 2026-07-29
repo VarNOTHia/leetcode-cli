@@ -194,7 +194,11 @@ describe("headless CLI", () => {
         provider: {
           id: "leetcode",
           status: "experimental",
-          operations: expect.arrayContaining(["catalog.list", "catalog.show"]),
+          operations: expect.arrayContaining([
+            "catalog.list",
+            "catalog.show",
+            "problem.template",
+          ]),
         },
         formats: expect.arrayContaining(["text", "json"]),
         safety: { submitRequiresYes: true },
@@ -343,6 +347,216 @@ describe("headless CLI", () => {
         contentHtml: expect.stringContaining("Given an array"),
         metadata: { name: "twoSum" },
       },
+    });
+  });
+
+  test.each([
+    ["class Solution {};", "class Solution {};\n"],
+    ["class Solution {};\n", "class Solution {};\n"],
+    [
+      "\nclass Solution {\n  public:\n\n    int solve() { return 0; }\n};\n\n",
+      "\nclass Solution {\n  public:\n\n    int solve() { return 0; }\n};\n\n",
+    ],
+  ])("prints only the selected official template in text mode", async (code, expected) => {
+    let stdout = "";
+    let receivedSlug: string | undefined;
+    const exitCode = await runCli(
+      ["template", "two-sum", "--lang", "cpp", "--format=text"],
+      {
+        env: {},
+        createProvider: () => ({
+          validateSession: async () => {
+            throw new Error("template must not require authentication");
+          },
+          getProblem: async (slug) => {
+            receivedSlug = slug;
+            return {
+              ...normalizedProblem,
+              codeSnippets: [
+                {
+                  lang: "TypeScript",
+                  langSlug: "typescript",
+                  code: "function twoSum() {}",
+                },
+                { lang: "C++", langSlug: "cpp", code },
+              ],
+            };
+          },
+          run: async () => {
+            throw new Error("template must not call the judge");
+          },
+          submit: async () => {
+            throw new Error("template must not call the judge");
+          },
+        }),
+        writeStdout: (text) => {
+          stdout += text;
+        },
+        writeStderr: () => {},
+      },
+    );
+
+    expect(exitCode).toBe(0);
+    expect(receivedSlug).toBe("two-sum");
+    expect(stdout).toBe(expected);
+  });
+
+  test("returns the selected template with stable problem identity as one JSON envelope", async () => {
+    let stdout = "";
+    let authenticationChecked = false;
+    let judgeCalled = false;
+    const exitCode = await runCli(
+      ["template", "two-sum", "--lang=typescript", "--format=json"],
+      {
+        env: {},
+        createProvider: () => ({
+          validateSession: async () => {
+            authenticationChecked = true;
+            throw new Error("template must not require authentication");
+          },
+          getProblem: async () => normalizedProblem,
+          run: async () => {
+            judgeCalled = true;
+            throw new Error("template must not call the judge");
+          },
+          submit: async () => {
+            judgeCalled = true;
+            throw new Error("template must not call the judge");
+          },
+        }),
+        writeStdout: (text) => {
+          stdout += text;
+        },
+        writeStderr: () => {
+          throw new Error("stderr must stay empty in JSON mode");
+        },
+      },
+    );
+
+    expect(exitCode).toBe(0);
+    expect(authenticationChecked).toBe(false);
+    expect(judgeCalled).toBe(false);
+    expect(stdout.split("\n").filter(Boolean)).toHaveLength(1);
+    expect(JSON.parse(stdout)).toEqual({
+      schema: "lc-cli.response/v1",
+      ok: true,
+      command: "template",
+      data: {
+        ref: "leetcode:two-sum",
+        title: "Two Sum",
+        titleSlug: "two-sum",
+        lang: "TypeScript",
+        langSlug: "typescript",
+        code: "function twoSum() {}",
+      },
+    });
+  });
+
+  test("requires an explicit template language before provider access", async () => {
+    let stdout = "";
+    let providerCreated = false;
+    const exitCode = await runCli(
+      ["template", "two-sum", "--format=json"],
+      {
+        env: {},
+        createProvider: () => {
+          providerCreated = true;
+          throw new Error("missing --lang must fail before provider access");
+        },
+        writeStdout: (text) => {
+          stdout += text;
+        },
+        writeStderr: () => {},
+      },
+    );
+
+    expect(exitCode).toBe(2);
+    expect(providerCreated).toBe(false);
+    expect(JSON.parse(stdout)).toMatchObject({
+      ok: false,
+      command: "template",
+      error: {
+        code: "INVALID_USAGE",
+        message: "Missing required option --lang.",
+      },
+    });
+  });
+
+  test("rejects a template language that the problem does not advertise", async () => {
+    let stdout = "";
+    const exitCode = await runCli(
+      ["template", "two-sum", "--lang", "cpp", "--format=json"],
+      {
+        env: {},
+        createProvider: () => ({
+          validateSession: async () => {
+            throw new Error("unused provider operation");
+          },
+          getProblem: async () => normalizedProblem,
+          run: async () => {
+            throw new Error("unused provider operation");
+          },
+          submit: async () => {
+            throw new Error("unused provider operation");
+          },
+        }),
+        writeStdout: (text) => {
+          stdout += text;
+        },
+        writeStderr: () => {},
+      },
+    );
+
+    expect(exitCode).toBe(2);
+    expect(JSON.parse(stdout)).toMatchObject({
+      ok: false,
+      command: "template",
+      error: {
+        code: "INVALID_USAGE",
+        details: {
+          language: "cpp",
+          availableLanguages: ["typescript"],
+        },
+      },
+    });
+  });
+
+  test.each([
+    ["no snippets", []],
+    [
+      "empty selected snippet",
+      [{ lang: "TypeScript", langSlug: "typescript", code: " \n\t" }],
+    ],
+  ])("reports %s as an unavailable remote template", async (_label, codeSnippets) => {
+    let stdout = "";
+    const exitCode = await runCli(
+      ["template", "two-sum", "--lang", "typescript", "--format=json"],
+      {
+        env: {},
+        createProvider: () => ({
+          validateSession: async () => {
+            throw new Error("unused provider operation");
+          },
+          getProblem: async () => ({ ...normalizedProblem, codeSnippets }),
+          run: async () => {
+            throw new Error("unused provider operation");
+          },
+          submit: async () => {
+            throw new Error("unused provider operation");
+          },
+        }),
+        writeStdout: (text) => {
+          stdout += text;
+        },
+        writeStderr: () => {},
+      },
+    );
+
+    expect(exitCode).toBe(4);
+    expect(JSON.parse(stdout)).toMatchObject({
+      ok: false,
+      command: "template",
+      error: { code: "REMOTE_SCHEMA_ERROR" },
     });
   });
 

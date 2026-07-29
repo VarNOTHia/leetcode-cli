@@ -59,7 +59,7 @@ pnpm headless -- capabilities --format json
 基本路径是：
 
 ```text
-题单 → 章节/题目列表 → 完整题面 → Run sample / Submit → 结果与本地历史
+题单 → 章节/题目列表 → 完整题面 → Template / Run sample / Submit → 结果与本地历史
 ```
 
 主要按键：
@@ -69,6 +69,7 @@ pnpm headless -- capabilities --format json
 | `j` / `k`、方向键 | 移动或滚动 |
 | `Enter` | 打开或确认 |
 | `Esc` | 返回上一页 |
+| `t` | 选择语言并查看 LeetCode 官方 starter template（例如 `class Solution`） |
 | `r` | 对当前题执行 LeetCode Run Code，仅使用题目的 sample input |
 | `s` | 进入 Remote Submit；发送前仍需确认 |
 | `h` | 查看当前题、当前账号的本地 Submit 历史与源码快照 |
@@ -85,6 +86,15 @@ src/temp/two-sum.ts
 TUI 会拒绝绝对路径、`..` 越界、逃逸根目录的 symlink、目录、二进制文件和大于 256 KiB 的文件。语言会根据扩展名与当前题目的 `codeSnippets` 交叉推断，但每次都显示并允许覆盖；`.sql` 等多义扩展名要求人工选择。路径和语言只在当前进程内按题目记忆。
 
 题面会被转换为适合终端阅读的语义文本，包括标题、段落、列表、代码、样例、约束、链接、图片 alt/URL 和简化表格。不会拉取题解或评论。
+
+题目页按 `t` 后可以从该题实际返回的语言列表中选择，并预览 LeetCode 官方 `codeSnippets`。TUI 预览适合阅读和在短模板上直接框选；若要保证缩进、长行和全部分页内容原样复制，请使用 headless 命令：
+
+```bash
+lc template two-sum --lang typescript
+lc template two-sum --lang typescript > solution.ts
+```
+
+命令的默认输出只有模板源码；CLI 不添加标题、Markdown fence 或终端控制序列。`--lang` 接受 `cpp`、`python3`、`typescript` 这类 `langSlug`，而不是语言显示名。它也可以接入本机的 `pbcopy`、`wl-copy` 或 PowerShell `Set-Clipboard`；CLI 本身不会在选择语言时静默覆盖系统剪贴板。示例中的 `>` 是 shell 重定向，会覆盖同名文件。
 
 ## 认证
 
@@ -153,6 +163,8 @@ lc capabilities --format json
 lc catalog list --format json
 lc catalog show leetcode-75 --format json
 lc problem two-sum --format json
+lc template two-sum --lang typescript
+lc template two-sum --lang typescript --format json
 
 lc run ./solution.ts \
   --slug two-sum \
@@ -167,7 +179,7 @@ lc submit ./solution.ts \
   --format json
 ```
 
-Headless 命令保持显式参数：不会推断 `--lang`，Submit 始终要求 `--yes`，也不会隐式打开浏览器。`catalog` 是匿名访问；`--refresh` 可绕过进程内缓存。
+Headless 命令保持显式参数：`template`、Run 和 Submit 都不会推断 `--lang`，Submit 始终要求 `--yes`，也不会隐式打开浏览器。`template` 的默认 text 输出是 LeetCode 返回的原始 starter code，可直接重定向到文件或交给 Agent；使用 `--format json` 时仍返回下述标准 envelope。`catalog` 是匿名访问，`--refresh` 可绕过进程内缓存。
 
 `--format json` 保证 stdout 只有一个 `lc-cli.response/v1` JSON envelope：
 
@@ -197,7 +209,7 @@ Wrong Answer 等结果仍是 `ok: true`、`accepted: false`，退出码为 `10`�
 
 ## 当前边界
 
-当前版本包含在线题单、在线题面、Remote Run / Submit、浏览器辅助登录、TUI 与本地提交历史。
+当前版本包含在线题单、在线题面、官方 starter template 预览与原始输出、Remote Run / Submit、浏览器辅助登录、TUI 与本地提交历史。
 
 它暂不包含本地 OJ、本地编译/沙箱、隐藏测试、题解/评论、LeetCode CN、远端历史导入、VS Code 扩展或单文件可执行分发。这里的 “Run” 仍然是 LeetCode Remote Run Code，不是本地判题。
 

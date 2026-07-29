@@ -9,6 +9,7 @@ import {
 } from "ink";
 import type {
   AuthStatus,
+  CodeSnippet,
   JudgeResult,
   Problem,
   StudyPlan,
@@ -60,12 +61,30 @@ interface ProblemScreen {
   scroll: number;
 }
 
+interface TemplateLanguageScreen {
+  kind: "template-language";
+  context: ProblemContext;
+  returnTo: ProblemScreen;
+  snippets: CodeSnippet[];
+  cursor: number;
+}
+
+interface TemplateScreen {
+  kind: "template";
+  context: ProblemContext;
+  snippet: CodeSnippet;
+  languageScreen: TemplateLanguageScreen;
+  scroll: number;
+}
+
 type AuthReturnScreen = PlansScreen | QuestionsScreen | ProblemScreen;
 
 type Screen =
   | PlansScreen
   | QuestionsScreen
   | ProblemScreen
+  | TemplateLanguageScreen
+  | TemplateScreen
   | { kind: "auth"; returnTo: AuthReturnScreen }
   | { kind: "auth-required"; context: ProblemContext; action: ActionKind }
   | {
@@ -149,6 +168,29 @@ function moveCursor(cursor: number, count: number, delta: number): number {
     return 0;
   }
   return clamp(cursor + delta, 0, count - 1);
+}
+
+function availableTemplates(problem: Problem): CodeSnippet[] {
+  const seen = new Set<string>();
+  return problem.codeSnippets.filter((snippet) => {
+    if (snippet.code.trim().length === 0 || seen.has(snippet.langSlug)) {
+      return false;
+    }
+    seen.add(snippet.langSlug);
+    return true;
+  });
+}
+
+function renderTemplateDocument(
+  problem: Problem,
+  snippet: CodeSnippet,
+): string {
+  return [
+    `${snippet.lang} starter template (${snippet.langSlug})`,
+    `Exact raw output: lc template ${problem.titleSlug} --lang ${snippet.langSlug}`,
+    "",
+    snippet.code,
+  ].join("\n");
 }
 
 function viewportStart(cursor: number, count: number, capacity: number): number {
@@ -249,7 +291,13 @@ function Footer({
       help = "j/k move  Enter problem  R refresh  a auth  Esc back  q quit";
       break;
     case "problem":
-      help = "j/k scroll  r run sample  s submit  h history  a auth  Esc back  q quit";
+      help = "j/k scroll  t template  r run sample  s submit  h history  a auth  Esc back  q quit";
+      break;
+    case "template-language":
+      help = "j/k choose language  Enter show template  Esc problem  q quit";
+      break;
+    case "template":
+      help = "j/k scroll  Esc language  q quit";
       break;
     case "auth":
       help = "l login  L force login  o local logout  r refresh  Esc back  q quit";
@@ -816,6 +864,23 @@ export function TuiApp({ services, workingDirectory }: TuiAppProps) {
         const nextScroll = moveDocument(screen.scroll, document, input, key);
         if (nextScroll !== screen.scroll) {
           setScreen({ ...screen, scroll: nextScroll });
+        } else if (input === "t") {
+          const snippets = availableTemplates(screen.context.problem);
+          if (snippets.length === 0) {
+            setNotice({
+              tone: "warning",
+              message: "This problem does not expose any non-empty starter code templates.",
+            });
+          } else {
+            setNotice(null);
+            setScreen({
+              kind: "template-language",
+              context: screen.context,
+              returnTo: screen,
+              snippets,
+              cursor: 0,
+            });
+          }
         } else if (input === "r") {
           beginJudgeAction(screen, "run");
         } else if (input === "s") {
@@ -827,6 +892,40 @@ export function TuiApp({ services, workingDirectory }: TuiAppProps) {
           refreshAuth();
         } else if (key.escape) {
           setScreen(screen.context.questions);
+        }
+        break;
+      }
+      case "template-language": {
+        if (isNavigationDown(input, key)) {
+          setScreen({ ...screen, cursor: moveCursor(screen.cursor, screen.snippets.length, 1) });
+        } else if (isNavigationUp(input, key)) {
+          setScreen({ ...screen, cursor: moveCursor(screen.cursor, screen.snippets.length, -1) });
+        } else if (key.return) {
+          const snippet = screen.snippets[screen.cursor];
+          if (snippet !== undefined) {
+            setScreen({
+              kind: "template",
+              context: screen.context,
+              snippet,
+              languageScreen: screen,
+              scroll: 0,
+            });
+          }
+        } else if (key.escape) {
+          setScreen(screen.returnTo);
+        }
+        break;
+      }
+      case "template": {
+        const document = renderTemplateDocument(
+          screen.context.problem,
+          screen.snippet,
+        );
+        const nextScroll = moveDocument(screen.scroll, document, input, key);
+        if (nextScroll !== screen.scroll) {
+          setScreen({ ...screen, scroll: nextScroll });
+        } else if (key.escape) {
+          setScreen(screen.languageScreen);
         }
         break;
       }
@@ -1016,6 +1115,31 @@ export function TuiApp({ services, workingDirectory }: TuiAppProps) {
     content = (
       <DocumentView
         document={renderProblemDocument(screen.context.problem)}
+        scroll={screen.scroll}
+        columns={columns}
+        capacity={documentCapacity}
+      />
+    );
+  } else if (screen.kind === "template-language") {
+    const capacity = Math.max(2, contentCapacity - 1);
+    const start = viewportStart(screen.cursor, screen.snippets.length, capacity);
+    content = (
+      <Box flexDirection="column">
+        <Text bold>Choose starter template language</Text>
+        {screen.snippets.slice(start, start + capacity).map((snippet, index) => {
+          const actualIndex = start + index;
+          return (
+            <Text key={snippet.langSlug} inverse={actualIndex === screen.cursor}>
+              {actualIndex === screen.cursor ? ">" : " "} {snippet.lang} ({snippet.langSlug})
+            </Text>
+          );
+        })}
+      </Box>
+    );
+  } else if (screen.kind === "template") {
+    content = (
+      <DocumentView
+        document={renderTemplateDocument(screen.context.problem, screen.snippet)}
         scroll={screen.scroll}
         columns={columns}
         capacity={documentCapacity}

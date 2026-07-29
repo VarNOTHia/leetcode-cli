@@ -147,6 +147,103 @@ async function settle(): Promise<void> {
 }
 
 describe("TuiApp", () => {
+  test("selects and previews a non-empty deduplicated starter template, then restores problem scroll", async () => {
+    const fixture = services();
+    const longStatement = Array.from(
+      { length: 40 },
+      (_, index) => `<p>statement-marker-${index}</p>`,
+    ).join("");
+    fixture.value.problems.getProblem = async () => ({
+      ...problem,
+      contentHtml: longStatement,
+      codeSnippets: [
+        {
+          lang: "TypeScript",
+          langSlug: "typescript",
+          code: "function twoSum(nums: number[], target: number): number[] {\n  return [];\n}",
+        },
+        {
+          lang: "Empty",
+          langSlug: "empty",
+          code: " \n ",
+        },
+        {
+          lang: "TypeScript duplicate",
+          langSlug: "typescript",
+          code: "duplicate must not be selectable",
+        },
+        {
+          lang: "Python3",
+          langSlug: "python3",
+          code: "class Solution:\n    def twoSum(self, nums, target):\n        return []",
+        },
+      ],
+    });
+    const view = render(
+      <TuiApp services={fixture.value} workingDirectory={process.cwd()} />,
+    );
+
+    view.stdin.write("\r");
+    await settle();
+    view.stdin.write("\r");
+    await settle();
+    view.stdin.write("\u001B[F");
+    await settle();
+    expect(view.lastFrame()).toContain("statement-marker-39");
+
+    view.stdin.write("t");
+    await settle();
+    expect(view.lastFrame()).toContain("Choose starter template language");
+    expect(view.lastFrame()).toContain("TypeScript (typescript)");
+    expect(view.lastFrame()).toContain("Python3 (python3)");
+    expect(view.lastFrame()).not.toContain("Empty (empty)");
+    expect(view.lastFrame()).not.toContain("TypeScript duplicate");
+
+    view.stdin.write("j");
+    await settle();
+    view.stdin.write("\r");
+    await settle();
+    expect(view.lastFrame()).toContain("Python3 starter template (python3)");
+    expect(view.lastFrame()).toContain(
+      "lc template two-sum --lang python3",
+    );
+    expect(view.lastFrame()).toContain("class Solution:");
+    expect(view.lastFrame()).toContain("def twoSum(self, nums, target):");
+
+    view.stdin.write("\u001B");
+    await settle();
+    expect(view.lastFrame()).toContain("Choose starter template language");
+    view.stdin.write("\u001B");
+    await settle();
+    expect(view.lastFrame()).toContain("statement-marker-39");
+    view.unmount();
+  });
+
+  test("keeps the problem open and warns when no starter templates are available", async () => {
+    const fixture = services();
+    fixture.value.problems.getProblem = async () => ({
+      ...problem,
+      codeSnippets: [],
+    });
+    const view = render(
+      <TuiApp services={fixture.value} workingDirectory={process.cwd()} />,
+    );
+
+    view.stdin.write("\r");
+    await settle();
+    view.stdin.write("\r");
+    await settle();
+    view.stdin.write("t");
+    await settle();
+
+    expect(view.lastFrame()).toContain("Find two values.");
+    expect(view.lastFrame()).toContain(
+      "This problem does not expose any non-empty starter code templates.",
+    );
+    expect(view.lastFrame()).not.toContain("Choose starter template language");
+    view.unmount();
+  });
+
   test("browses plan to problem and requires an explicit retry after login", async () => {
     const fixture = services();
     const view = render(

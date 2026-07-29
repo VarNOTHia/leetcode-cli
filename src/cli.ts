@@ -111,6 +111,7 @@ Usage:
   lc catalog list [--format text|json]
   lc catalog show <slug> [--refresh] [--format text|json]
   lc problem <slug> [--format human|json]
+  lc template <slug> --lang <langSlug> [--format text|json]
   lc run <source-file> --slug <slug> --lang <lang> [--input <text> | --input-file <path>] [--format human|json]
   lc submit <source-file> --slug <slug> --lang <lang> --yes [--format human|json]
 
@@ -133,6 +134,7 @@ const COMMAND_HELP: Record<string, string> = {
   "catalog.list": `Usage: lc catalog list [--format text|json]\n`,
   "catalog.show": `Usage: lc catalog show <slug> [--refresh] [--format text|json]\n`,
   problem: `Usage: lc problem <slug> [--format human|json]\n`,
+  template: `Usage: lc template <slug> --lang <langSlug> [--format text|json]\n`,
   run: `Usage: lc run <source-file> --slug <slug> --lang <lang> [--input <text> | --input-file <path>] [--format human|json]\n`,
   submit: `Usage: lc submit <source-file> --slug <slug> --lang <lang> --yes [--format human|json]\n`,
 };
@@ -298,6 +300,35 @@ function validateLanguage(problem: Problem, language: string): void {
       { details: { language, availableLanguages } },
     );
   }
+}
+
+function selectTemplate(problem: Problem, language: string) {
+  const availableLanguages = problem.codeSnippets.map((snippet) => snippet.langSlug);
+  if (availableLanguages.length === 0) {
+    throw new AppError(
+      "REMOTE_SCHEMA_ERROR",
+      `LeetCode did not return any code templates for '${problem.titleSlug}'.`,
+    );
+  }
+
+  const snippet = problem.codeSnippets.find(
+    (candidate) => candidate.langSlug === language,
+  );
+  if (snippet === undefined) {
+    throw new AppError(
+      "INVALID_USAGE",
+      `Language '${language}' is not advertised for '${problem.titleSlug}'.`,
+      { details: { language, availableLanguages } },
+    );
+  }
+  if (snippet.code.trim().length === 0) {
+    throw new AppError(
+      "REMOTE_SCHEMA_ERROR",
+      `LeetCode returned an empty '${language}' code template for '${problem.titleSlug}'.`,
+      { details: { language } },
+    );
+  }
+  return snippet;
 }
 
 function decodeHtml(value: string): string {
@@ -712,6 +743,7 @@ async function executeCapabilities(
         "catalog.list",
         "catalog.show",
         "problem.get",
+        "problem.template",
         "judge.run",
         "judge.submit",
       ],
@@ -843,6 +875,47 @@ async function executeProblem(
   const provider = dependencies.createProvider(await providerOptions(dependencies));
   const problem = await provider.getProblem(slug);
   writeSuccess("problem", problem, format, dependencies, renderProblem);
+  return 0;
+}
+
+async function executeTemplate(
+  args: string[],
+  dependencies: RuntimeDependencies,
+): Promise<number> {
+  const parsed = parseCommand(args, {
+    lang: { type: "string" },
+    format: { type: "string" },
+    help: { type: "boolean" },
+  });
+  const format = outputFormat(parsed.values.format as string | undefined);
+  if (parsed.values.help) {
+    const usage = COMMAND_HELP.template ?? HELP;
+    writeSuccess(
+      "help",
+      { command: "template", usage },
+      format,
+      dependencies,
+      () => usage,
+    );
+    return 0;
+  }
+
+  const slug = exactlyOnePositional(parsed.positionals, "problem slug");
+  const language = requiredString(parsed.values.lang, "lang");
+  const provider = dependencies.createProvider(await providerOptions(dependencies));
+  const problem = await provider.getProblem(slug);
+  const snippet = selectTemplate(problem, language);
+  const data = {
+    ref: problem.ref,
+    title: problem.title,
+    titleSlug: problem.titleSlug,
+    lang: snippet.lang,
+    langSlug: snippet.langSlug,
+    code: snippet.code,
+  };
+  writeSuccess("template", data, format, dependencies, (value) =>
+    value.code.endsWith("\n") ? value.code : `${value.code}\n`,
+  );
   return 0;
 }
 
@@ -1150,6 +1223,8 @@ async function dispatch(
       return executeCatalog(args, dependencies);
     case "problem":
       return executeProblem(args, dependencies);
+    case "template":
+      return executeTemplate(args, dependencies);
     case "run":
       return executeRun(args, dependencies);
     case "submit":
